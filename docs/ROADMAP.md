@@ -17,6 +17,10 @@
 - [ ] `:w other.docx` converts
 - [ ] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
 
+Idea to settle first: show the document as Markdown, or a similar plain-text format, so that HWP
+and Word files are edited the same way. The Markdown would be a view: each edit is patched back
+into the original file, which keeps everything Markdown cannot express.
+
 ## v0.3 TeX and Markdown, through Pandoc
 
 ## v0.4 PDF text import, and old DOC files through LibreOffice

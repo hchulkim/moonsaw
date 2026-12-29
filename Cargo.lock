@@ -989,6 +989,7 @@ name = "moonsaw"
 version = "0.0.1"
 dependencies = [
  "rhwp",
+ "usvg 0.45.1",
  "zip 2.6.1",
 ]
 

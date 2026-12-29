@@ -18,7 +18,25 @@ path = "src/main.rs"
 [dependencies]
 # HWP/HWPX parsing, layout and PDF rendering. Exact pin: its model changes often.
 rhwp = { version = "=0.9.3", default-features = false }
+# Picks the fonts of a PDF. The version rhwp uses, so it is compiled in anyway.
+usvg = "0.45"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Small, with the text drawing that takes most of the time of a PDF kept fast. Not `panic =
+# "abort"`: rhwp catches panics to get past damaged embedded objects.
+[profile.release]
+opt-level = "z"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package]
+fontdb.opt-level = 3
+miniz_oxide.opt-level = 3
+roxmltree.opt-level = 3
+rustybuzz.opt-level = 3
+ttf-parser.opt-level = 3
+usvg.opt-level = 3
 
 [profile.dev]
 debug = 0

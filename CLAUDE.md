@@ -7,11 +7,13 @@ for scope and design decisions before starting a feature.
 - `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt`
 - `cargo run -- convert in.hwp out.docx --force`
 - The first build compiles rhwp: a couple of minutes in debug, much longer with `--release`.
-- PDF export is slow in debug builds. Use `--release` to judge PDF speed.
+- PDF export is slow in debug builds. Use `--release` to judge PDF speed. For quicker builds while
+  measuring, set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
 
 ## Layout
 - `src/main.rs` command line; `src/lib.rs` entry point `convert()`
 - `src/docx.rs` rhwp model to WordprocessingML; `src/pdf.rs` rhwp pages to PDF
+- `src/pdf/fonts.rs` finds the fonts a PDF needs, so that rhwp keeps them in memory
 - `src/docx/pages.rs` headers, footers, page numbers and the Word sections they need
 - `src/numbering.rs` HWP counters to Word lists (numbering.xml)
 - `src/report.rs` loss report; `tests/convert.rs` in-memory documents
@@ -21,6 +23,7 @@ for scope and design decisions before starting a feature.
 - WordprocessingML child order matters: Word can reject files LibreOffice opens.
 - `rhwp` is pinned exactly; its model changes between releases. Upgrade on purpose, then retest.
 - Do not clone the rhwp git repo (about 12 GB). Read the crate source in `~/.cargo/registry/src`.
+- `usvg` must stay the version rhwp uses. Speed work must leave the PDF bytes unchanged.
 - Never commit real documents without checking for personal data; .gitignore blocks them.
 
 ## Checking output
