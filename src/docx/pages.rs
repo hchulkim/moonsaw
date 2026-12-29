@@ -220,6 +220,8 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        // Where the empty lines at the end of the page begin.
+        let mut filler = None;
         for (i, page) in pages.into_iter().enumerate() {
             let mut shown = self.pages.shown;
             let mut hidden = Hidden::default();
@@ -259,6 +261,10 @@ impl<'a> Writer<'a> {
                 }
             } else if hidden.any() || start.is_some() || !shown.same(&self.pages.shown) {
                 if page.kind == Start::Turn {
+                    // Empty lines that pushed the text to the new page have done their work.
+                    if let Some(at) = filler {
+                        body.truncate(at);
+                    }
                     self.report
                         .lost("page break added where headers, footers or page numbers change");
                 }
@@ -268,7 +274,10 @@ impl<'a> Writer<'a> {
                 (self.pages.hidden, self.pages.start) = (hidden, start);
             }
             self.pages.shown = shown;
+            filler = None;
             for (n, p) in page.paragraphs.iter().enumerate() {
+                let empty = p.controls.is_empty() && p.text.trim().is_empty();
+                filler = filler.filter(|_| empty).or((empty && n > 0).then_some(body.len()));
                 self.new_page = begins && i > 0 && n == 0;
                 self.paragraph(body, p);
             }

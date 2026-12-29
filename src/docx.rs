@@ -15,6 +15,7 @@ use rhwp::model::{
         Alignment, BorderLine, BorderLineType, CharShape, Fill, FillType, HeadType, LineSpacingType, ParaShape, UnderlineType,
     },
     table::{Cell, Table, VerticalAlign},
+    Padding,
 };
 use rhwp::renderer::layout::map_pua_bullet_char;
 use rhwp::renderer::pua_oldhangul::map_pua_old_hangul;
@@ -38,6 +39,7 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Report)> {
         images: vec![],
         in_note: false,
         in_band: false,
+        trim: 0,
         new_page: false,
         pages: Pages::new(&doc.sections),
         lists: Lists::default(),
@@ -53,6 +55,10 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Report)> {
         w.outline_id = section.section_def.outline_numbering_id;
         let sect = w.section(&mut body, section);
         if i == last {
+            // Word would add a full line below a table at the very end.
+            if body.ends_with("</w:tbl>") {
+                body.push_str(SPACER);
+            }
             body.push_str(&sect);
         } else {
             body.push_str(&pages::section_break(&sect));
@@ -74,6 +80,8 @@ struct Writer<'a> {
     images: Vec<Image>,
     in_note: bool,
     in_band: bool,
+    /// Twips to take off the next paragraph's height.
+    trim: i32,
     /// The next paragraph begins a page.
     new_page: bool,
     pages: Pages<'a>,
@@ -652,7 +660,7 @@ impl Writer<'_> {
         let _ = if pic.common.treat_as_char {
             write!(
                 runs,
-                "<w:r><w:drawing><wp:inline>{extent}{name}{graphic}</wp:inline></w:drawing></w:r>"
+                "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">{extent}{name}{graphic}</wp:inline></w:drawing></w:r>"
             )
         } else {
             let (open, position, wrap) = anchor(&pic.common, n);
@@ -682,7 +690,7 @@ impl Writer<'_> {
         }
         let _ = write!(
             out,
-            r#"<w:tbl><w:tblPr><w:tblW w:w="{}" w:type="dxa"/><w:jc w:val="{jc}"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>"#,
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{}" w:type="dxa"/><w:jc w:val="{jc}"/><w:tblLayout w:type="fixed"/>{NO_MARGIN}</w:tblPr><w:tblGrid>"#,
             widths.iter().sum::<u32>()
         );
         for w in &widths {
@@ -697,10 +705,18 @@ impl Writer<'_> {
                 .map(|c| c.height / 5)
                 .max()
                 .unwrap_or(0);
+            // Word adds the largest margins of a row to its height, HWP counts them in.
+            let mut margins = (0, 0);
+            for &i in row.iter().flatten() {
+                let pad = padding(t, &t.cells[i]);
+                margins.0 = margins.0.max(pad.top.max(0) as i32 / 5);
+                margins.1 = margins.1.max(bottom_margin(&t.cells[i], pad) / 5);
+            }
+            let inside = height.saturating_sub((margins.0 + margins.1) as u32);
             let header = t.repeat_header && t.cells.iter().any(|c| c.row as usize == r && c.is_header);
             let _ = write!(
                 out,
-                r#"<w:tr><w:trPr><w:trHeight w:val="{height}" w:hRule="atLeast"/>{}</w:trPr>"#,
+                r#"<w:tr><w:trPr><w:trHeight w:val="{inside}" w:hRule="atLeast"/>{}</w:trPr>"#,
                 if header { "<w:tblHeader/>" } else { "" }
             );
             let mut c = 0;
@@ -708,7 +724,7 @@ impl Writer<'_> {
                 let Some(i) = row[c] else {
                     let _ = write!(
                         out,
-                        r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/></w:tcPr><w:p/></w:tc>"#,
+                        r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/></w:tcPr>{SPACER}</w:tc>"#,
                         widths[c]
                     );
                     c += 1;
@@ -716,7 +732,15 @@ impl Writer<'_> {
                 };
                 let end = (c..cols).find(|&k| row[k] != Some(i)).unwrap_or(cols);
                 let cell = &t.cells[i];
-                self.cell(out, t, cell, end - c, widths[c..end].iter().sum(), r == cell.row as usize);
+                let height = if cell.row_span > 1 { cell.height } else { height * 5 };
+                self.cell(
+                    out,
+                    t,
+                    cell,
+                    end - c,
+                    (widths[c..end].iter().sum(), height),
+                    r == cell.row as usize,
+                );
                 c = end;
             }
             out.push_str("</w:tr>");
@@ -724,7 +748,7 @@ impl Writer<'_> {
         out.push_str("</w:tbl>");
     }
 
-    fn cell(&mut self, out: &mut String, t: &Table, cell: &Cell, span: usize, width: u32, first_row: bool) {
+    fn cell(&mut self, out: &mut String, t: &Table, cell: &Cell, span: usize, (width, height): (u32, u32), first_row: bool) {
         let _ = write!(out, r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>"#);
         if span > 1 {
             let _ = write!(out, r#"<w:gridSpan w:val="{span}"/>"#);
@@ -759,13 +783,19 @@ impl Writer<'_> {
                 let _ = write!(out, r#"<w:shd w:val="clear" w:color="auto" w:fill="{c}"/>"#);
             }
         }
-        let pad = if cell.apply_inner_margin { &cell.padding } else { &t.padding };
+        let pad = padding(t, cell);
+        let bottom = bottom_margin(cell, pad);
+        let end = cell.paragraphs.last().and_then(|p| p.line_segs.last());
+        let below = end.map_or(0, |l| l.line_spacing.max(0));
+        // What still does not fit the row comes off the last paragraph.
+        let needs = end.map_or(0, |l| l.vertical_pos + l.line_height + below + pad.top.max(0) as i32 + bottom);
+        let trim = (needs - height as i32).clamp(0, below) / 5;
         out.push_str("<w:tcMar>");
         for (name, v) in [
-            ("top", pad.top),
-            ("left", pad.left),
-            ("bottom", pad.bottom),
-            ("right", pad.right),
+            ("top", pad.top as i32),
+            ("left", pad.left as i32),
+            ("bottom", bottom),
+            ("right", pad.right as i32),
         ] {
             let _ = write!(out, r#"<w:{name} w:w="{}" w:type="dxa"/>"#, v.max(0) / 5);
         }
@@ -780,14 +810,15 @@ impl Writer<'_> {
         if first_row {
             let outer = self.width;
             self.width = width as i32 - (pad.left.max(0) + pad.right.max(0)) as i32 / 5;
-            for p in &cell.paragraphs {
+            for (i, p) in cell.paragraphs.iter().enumerate() {
+                self.trim = if i + 1 == cell.paragraphs.len() { trim } else { 0 };
                 self.paragraph(&mut inner, p);
             }
             self.width = outer;
         }
         // A Word cell must end with a paragraph.
         if inner.is_empty() || inner.ends_with("</w:tbl>") {
-            inner.push_str("<w:p/>");
+            inner.push_str(SPACER);
         }
         out.push_str(&inner);
         out.push_str("</w:tc>");
@@ -795,6 +826,7 @@ impl Writer<'_> {
 
     /// `first` is false for the later pieces of a paragraph that a table splits.
     fn para_props(&mut self, p: &Paragraph, head: Option<&Head>, first: bool) -> String {
+        let trim = std::mem::take(&mut self.trim);
         let mut s = String::from("<w:pPr>");
         if let Some(ps) = self.doc.doc_info.para_shapes.get(p.para_shape_id as usize) {
             if head.is_some() && first && self.new_page {
@@ -850,25 +882,12 @@ impl Writer<'_> {
             if ps.attr1 >> 5 & 3 != 0 && p.text.contains(|c: char| c.is_ascii_alphabetic()) {
                 self.report.lost("Latin words kept whole at line ends");
             }
-            // HWP percentages are of the font size, Word's are of the font's own line height,
-            // which is roughly 1.3 times larger in Korean fonts. Hence the 10 / 13.
-            let line = match ps.line_spacing_type {
-                LineSpacingType::Percent => format!(
-                    r#"w:line="{}" w:lineRule="auto""#,
-                    ps.line_spacing.max(0) * 240 / 100 * 10 / 13
-                ),
-                LineSpacingType::Fixed => format!(r#"w:line="{}" w:lineRule="exact""#, ps.line_spacing.max(0) / 10),
-                LineSpacingType::Minimum => format!(r#"w:line="{}" w:lineRule="atLeast""#, ps.line_spacing.max(0) / 10),
-                LineSpacingType::SpaceOnly => {
-                    self.report.lost("line spacing simplified");
-                    r#"w:line="240" w:lineRule="auto""#.into()
-                }
-            };
+            let line = self.line_pitch(p, ps, trim);
             let _ = write!(
                 s,
                 r#"<w:spacing w:before="{}" w:after="{}" {line}/>"#,
                 ps.spacing_before.max(0) / 10,
-                ps.spacing_after.max(0) / 10
+                (ps.spacing_after.max(0) / 10 - trim).max(0)
             );
             // In HWP a hanging indent moves the later lines right; Word needs that added to `left`.
             let indent = ps.indent / 10;
@@ -898,6 +917,39 @@ impl Writer<'_> {
         }
         s.push_str("</w:pPr>");
         s
+    }
+
+    /// The line spacing. HWP percentages are of the font size, Word's are of a height that each font
+    /// defines for itself. A length gives the same lines whichever font Word ends up using.
+    /// `trim` twips are taken off the whole paragraph.
+    fn line_pitch(&self, p: &Paragraph, ps: &ParaShape, trim: i32) -> String {
+        let shapes = p.char_shapes.iter().filter_map(|c| self.char_shape(c.char_shape_id));
+        let size = shapes.map(|c| c.base_size).max().filter(|&s| s > 0).unwrap_or(1000) / 5;
+        let spacing = ps.line_spacing.max(0);
+        // A length cuts off what is higher than the line. Symbols about as high as the text fit.
+        let tall = |o: &CommonObjAttr| o.treat_as_char && o.height as i32 / 5 > size * 11 / 10;
+        let has_object = p.controls.iter().any(|c| match c {
+            Control::Picture(pic) => tall(&pic.common),
+            Control::Shape(s) => tall(s.common()),
+            _ => false,
+        });
+        let pitch = match ps.line_spacing_type {
+            LineSpacingType::Percent => size * spacing / 100,
+            LineSpacingType::SpaceOnly => size + spacing / 10,
+            LineSpacingType::Fixed => return format!(r#"w:line="{}" w:lineRule="exact""#, spacing / 10),
+            LineSpacingType::Minimum => return format!(r#"w:line="{}" w:lineRule="atLeast""#, spacing / 10),
+        };
+        if has_object {
+            return format!(r#"w:line="{pitch}" w:lineRule="atLeast""#);
+        }
+        // Lines in a smaller font are lower in HWP; the stored lines give the average.
+        let lines = p.line_segs.len() as i32;
+        let average = match lines {
+            0 => pitch,
+            n => p.line_segs.iter().map(|l| (l.line_height + l.line_spacing) / 5).sum::<i32>() / n,
+        };
+        let pitch = pitch.min(average) - trim / lines.max(1);
+        format!(r#"w:line="{}" w:lineRule="exact""#, pitch.max(size.min(average)).max(20))
     }
 
     fn run_props(&self, c: &CharShape) -> String {
@@ -1048,6 +1100,23 @@ impl Writer<'_> {
     }
 }
 
+fn padding<'t>(t: &'t Table, cell: &'t Cell) -> &'t Padding {
+    if cell.apply_inner_margin {
+        &cell.padding
+    } else {
+        &t.padding
+    }
+}
+
+/// HWP leaves out the space below a cell's last line, Word does not: let it use the margin.
+fn bottom_margin(cell: &Cell, pad: &Padding) -> i32 {
+    let end = cell.paragraphs.last().and_then(|p| p.line_segs.last());
+    (pad.bottom.max(0) as i32 - end.map_or(0, |l| l.line_spacing.max(0))).max(0)
+}
+
+/// Word shifts a table left by its default cell margin; the cells name their own.
+const NO_MARGIN: &str = r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#;
+
 const SPACER: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>"#;
 
 /// Paragraph alignment in Word's terms.
@@ -1146,23 +1215,36 @@ fn natural_width(text: &str, em: i32) -> i32 {
 /// Column widths in twips. Single-column cells give exact widths; columns known
 /// only through merged cells share what is left of the merged width.
 fn column_widths(t: &Table, cols: usize) -> Vec<u32> {
-    let mut known: Vec<Option<u32>> = vec![None; cols];
-    let mut cells: Vec<&Cell> = t.cells.iter().collect();
+    // Each cell tells how far apart two column edges are. Follow them from edge to edge.
+    let mut edges: Vec<Option<i32>> = vec![None; cols + 1];
+    edges[0] = Some(0);
+    let span = |c: &Cell| (c.col as usize, c.col as usize + c.col_span.max(1) as usize);
+    let mut cells: Vec<&Cell> = t.cells.iter().filter(|c| span(c).1 <= cols).collect();
     cells.sort_by_key(|c| c.col_span);
-    for cell in cells {
-        let from = (cell.col as usize).min(cols);
-        let to = (from + cell.col_span.max(1) as usize).min(cols);
-        let missing = known[from..to].iter().filter(|w| w.is_none()).count() as u32;
-        if missing == 0 {
-            continue;
+    loop {
+        let known = edges.iter().flatten().count();
+        for cell in &cells {
+            let (from, to) = span(cell);
+            match (edges[from], edges[to]) {
+                (Some(x), None) => edges[to] = Some(x + cell.width as i32 / 5),
+                (None, Some(x)) => edges[from] = Some(x - cell.width as i32 / 5),
+                _ => {}
+            }
         }
-        let used: u32 = known[from..to].iter().flatten().sum();
-        let share = (cell.width / 5).saturating_sub(used) / missing;
-        for w in known[from..to].iter_mut().filter(|w| w.is_none()) {
-            *w = Some(share.max(1));
+        if edges.iter().flatten().count() == known {
+            break;
         }
     }
-    known.into_iter().map(|w| w.unwrap_or(1000)).collect()
+    // Edges that no cell fixes lie evenly between their neighbours.
+    let mut last = (0, 0);
+    let mut out = vec![1000; cols];
+    for (i, edge) in edges.iter().enumerate().skip(1) {
+        let Some(x) = *edge else { continue };
+        let n = i - last.0;
+        out[last.0..i].fill(((x - last.1) / n as i32).max(1) as u32);
+        last = (i, x);
+    }
+    out
 }
 
 /// Opening tag, position and wrapping of a floating object.

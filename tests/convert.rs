@@ -530,3 +530,95 @@ fn paragraphs_that_always_begin_a_page_do_so() {
         1
     );
 }
+
+#[test]
+fn line_spacing_does_not_depend_on_the_font() {
+    let mut doc = list_document(vec![para("본문")]);
+    doc.doc_info.para_shapes[0].line_spacing = 160;
+    let mut p = para("본문");
+    p.char_shapes = vec![CharShapeRef {
+        start_pos: 0,
+        char_shape_id: 0,
+    }];
+    doc.sections[0].paragraphs = vec![p.clone()];
+    // 160 % of 10 pt is 16 pt.
+    let xml = part(&mut write_doc(&doc).0, "word/document.xml");
+    assert!(xml.contains(r#"w:line="320" w:lineRule="exact""#), "{xml}");
+    // A picture higher than the text must not be cut off.
+    let mut pic = Picture::default();
+    pic.common.treat_as_char = true;
+    pic.common.height = 5000;
+    p.controls = vec![Control::Picture(Box::new(pic))];
+    doc.sections[0].paragraphs = vec![p];
+    let xml = part(&mut write_doc(&doc).0, "word/document.xml");
+    assert!(xml.contains(r#"w:line="320" w:lineRule="atLeast""#));
+}
+
+#[test]
+fn table_rows_keep_their_height() {
+    let mut doc = list_document(vec![]);
+    doc.doc_info.para_shapes[0].line_spacing = 160;
+    // One line of 10 pt with 6 pt below it, in a row that has room for the line alone.
+    let mut line = lines(&[0], para("칸"));
+    line.char_shapes = vec![CharShapeRef {
+        start_pos: 0,
+        char_shape_id: 0,
+    }];
+    line.line_segs[0].line_height = 1000;
+    line.line_segs[0].line_spacing = 600;
+    let mut table = Table {
+        row_count: 1,
+        col_count: 1,
+        cells: vec![Cell {
+            width: 10000,
+            height: 1282,
+            paragraphs: vec![line],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    (table.padding.top, table.padding.bottom) = (141, 141);
+    doc.sections[0].paragraphs = vec![with(Control::Table(Box::new(table)))];
+    let xml = part(&mut write_doc(&doc).0, "word/document.xml");
+    // 256 twips: 28 of margin and 228 of text.
+    assert!(xml.contains(r#"<w:trHeight w:val="228" w:hRule="atLeast"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:top w:w="28" w:type="dxa"/>"#) && xml.contains(r#"<w:bottom w:w="0" w:type="dxa"/>"#));
+    assert!(xml.contains(r#"w:line="228" w:lineRule="exact""#), "{xml}");
+}
+
+#[test]
+fn column_edges_come_from_cells_that_span_differently() {
+    let cell = |row, col, col_span, width| Cell {
+        row,
+        col,
+        col_span,
+        row_span: 1,
+        width,
+        paragraphs: vec![para("칸")],
+        ..Default::default()
+    };
+    // The middle edges only follow from the two rows together: 0-1-3 and 0-2-3.
+    let table = Table {
+        row_count: 2,
+        col_count: 3,
+        cells: vec![
+            cell(0, 0, 1, 10000),
+            cell(0, 1, 2, 30000),
+            cell(1, 0, 2, 25000),
+            cell(1, 2, 1, 15000),
+        ],
+        ..Default::default()
+    };
+    let xml = part(&mut write(vec![with(Control::Table(Box::new(table)))]).0, "word/document.xml");
+    assert!(xml.contains(r#"<w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/>"#));
+}
+
+#[test]
+fn empty_lines_before_an_added_page_break_go() {
+    let blank = || lines(&[1000], para(""));
+    let mut text = lines(&[0], para("본문"));
+    text.controls = vec![restart(1)];
+    let (mut zip, _) = write(vec![lines(&[0], para("표지")), blank(), blank(), text]);
+    // Cover, section break and text.
+    assert_eq!(part(&mut zip, "word/document.xml").matches("<w:p>").count(), 3);
+}

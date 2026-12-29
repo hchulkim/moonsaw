@@ -29,6 +29,8 @@ munseo's own PDF of the same input. If Korean shows as boxes on a Mac, LibreOffi
 the system fonts: point FONTCONFIG_FILE at a config that lists /System/Library/Fonts. Also open results in real Word: this has not been done yet.
 
 ## Known gaps, in suggested order
-1. The DOCX of dense documents runs longer than the original (13 pages against 9 in one press
-   release; a one-page form became two). Look at line spacing and row heights first.
-2. Percent line spacing uses an approximate 10/13 factor in `para_props`.
+1. Some DOCX files still run longer than the original (27 pages against 19 in one press release).
+   Line pitch, row heights and column widths now come from the HWP file, so check fonts first:
+   a substitute font with wider letters wraps more lines. LibreOffice also ignores `w:wordWrap`.
+2. Multi-column text comes out as one column.
+3. Master pages (바탕쪽), page borders and page backgrounds are dropped, with a warning.
