@@ -5,8 +5,10 @@ use rhwp::model::{
     control::{AutoNumber, AutoNumberType, Control},
     document::{Document, Section},
     footnote::Footnote,
-    paragraph::Paragraph,
-    style::{Bullet, CharShape, HeadType, Numbering, ParaShape},
+    image::Picture,
+    paragraph::{CharShapeRef, Paragraph},
+    shape::Caption,
+    style::{BorderFill, Bullet, CharShape, Fill, FillType, GradientFill, HeadType, Numbering, ParaShape, TabDef, TabItem},
     table::{Cell, Table},
 };
 use std::io::{Cursor, Read};
@@ -237,4 +239,116 @@ fn caption_numbers_are_kept() {
         .collect();
     assert_eq!(text, "표 3. 제목");
     assert_eq!(report.count("caption number written as plain text"), 1);
+}
+
+#[test]
+fn gradient_cells_keep_a_background() {
+    let fill = Fill {
+        fill_type: FillType::Gradient,
+        gradient: Some(GradientFill {
+            colors: vec![0x000000, 0x404040],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let table = Table {
+        row_count: 1,
+        col_count: 1,
+        cells: vec![Cell {
+            border_fill_id: 1,
+            paragraphs: vec![para("제목")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut doc = list_document(vec![with(Control::Table(Box::new(table)))]);
+    doc.doc_info.border_fills = vec![BorderFill {
+        fill,
+        ..Default::default()
+    }];
+    let (mut zip, report) = write_doc(&doc);
+    assert!(part(&mut zip, "word/document.xml").contains(r#"w:fill="202020""#));
+    // White text gets the darkest colour, or it would fade into the background.
+    doc.doc_info.char_shapes[0].text_color = 0xFFFFFF;
+    let Control::Table(t) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+        panic!()
+    };
+    t.cells[0].paragraphs[0].char_shapes = vec![CharShapeRef {
+        start_pos: 0,
+        char_shape_id: 0,
+    }];
+    let xml = part(&mut write_doc(&doc).0, "word/document.xml");
+    assert!(xml.contains(r#"w:fill="000000""#));
+    assert_eq!(report.count("gradient background written as one colour"), 1);
+}
+
+#[test]
+fn tab_stops_are_kept() {
+    let mut doc = list_document(vec![para("이름\t값")]);
+    doc.doc_info.tab_defs = vec![TabDef {
+        tabs: vec![TabItem {
+            position: 20000,
+            tab_type: 2,
+            fill_type: 3,
+        }],
+        auto_tab_right: true,
+        ..Default::default()
+    }];
+    let (mut zip, _) = write_doc(&doc);
+    // Without a page size the text is 9026 twips wide.
+    assert!(part(&mut zip, "word/document.xml").contains(
+        r#"<w:tabs><w:tab w:val="center" w:leader="dot" w:pos="2000"/><w:tab w:val="right" w:leader="none" w:pos="9026"/></w:tabs>"#
+    ));
+}
+
+#[test]
+fn tables_in_one_line_stay_side_by_side() {
+    let table = |text: &str, width| {
+        let mut t = Table {
+            row_count: 1,
+            col_count: 1,
+            cells: vec![Cell {
+                width,
+                paragraphs: vec![para(text)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        t.common.treat_as_char = true;
+        t.common.width = width;
+        Control::Table(Box::new(t))
+    };
+    let xml = |width| {
+        let p = Paragraph {
+            controls: vec![table("왼쪽", width), table("오른쪽", width)],
+            ..Default::default()
+        };
+        part(&mut write(vec![p]).0, "word/document.xml")
+    };
+    let narrow = xml(10000);
+    assert_eq!(narrow.matches("<w:tbl>").count(), 3, "two tables inside a layout table");
+    assert!(narrow.find("왼쪽").unwrap() < narrow.find("오른쪽").unwrap());
+    // Too wide for one line: they follow each other, as in HWP.
+    assert_eq!(xml(40000).matches("<w:tbl>").count(), 2);
+}
+
+#[test]
+fn private_code_points_become_readable() {
+    let (mut zip, report) = write(vec![para("\u{F53A}글 \u{F06C} \u{F02B1} \u{AD} 항목")]);
+    let xml = part(&mut zip, "word/document.xml");
+    assert!(xml.contains("\u{1112}\u{119E}\u{11AB}글 ●") && xml.contains(" - 항목"));
+    assert_eq!(report.count("symbol needs its original font"), 1);
+}
+
+#[test]
+fn picture_captions_are_kept() {
+    let pic = Picture {
+        caption: Some(Caption {
+            paragraphs: vec![para("그림 설명")],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (mut zip, _) = write(vec![with(Control::Picture(Box::new(pic)))]);
+    assert!(part(&mut zip, "word/document.xml").contains("그림 설명"));
 }
