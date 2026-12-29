@@ -1,0 +1,24 @@
+[package]
+name = "moonsaw"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.93.1"
+description = "Convert Korean HWP/HWPX documents to DOCX and PDF, and (planned) edit them with Vim keys"
+license = "MIT"
+readme = "README.md"
+
+# The library and command keep their old name until the rename is decided.
+[lib]
+name = "munseo"
+
+[[bin]]
+name = "munseo"
+path = "src/main.rs"
+
+[dependencies]
+# HWP/HWPX parsing, layout and PDF rendering. Exact pin: its model changes often.
+rhwp = { version = "=0.9.3", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+debug = 0

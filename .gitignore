@@ -1,0 +1,8 @@
+/target
+/samples
+# Real documents often hold personal data. Only add cleared files under tests/fixtures.
+*.hwp
+*.hwpx
+*.docx
+*.pdf
+!/tests/fixtures/**
