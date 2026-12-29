@@ -5,7 +5,7 @@ for scope and design decisions before starting a feature.
 
 ## Commands
 - `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt`
-- `cargo run -- convert in.hwp out.docx --force`
+- `cargo run -- convert in.hwp out.docx --force`; also `in.docx out.hwpx`
 - The first build compiles rhwp: a couple of minutes in debug, much longer with `--release`.
 - PDF export is slow in debug builds. Use `--release` to judge PDF speed. For quicker builds while
   measuring, set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`.
@@ -15,6 +15,8 @@ for scope and design decisions before starting a feature.
 - `src/docx.rs` rhwp model to WordprocessingML; `src/pdf.rs` rhwp pages to PDF
 - `src/pdf/fonts.rs` finds the fonts a PDF needs, so that rhwp keeps them in memory
 - `src/docx/pages.rs` headers, footers, page numbers and the Word sections they need
+- `src/hwpx.rs` DOCX to rhwp model to HWPX; `src/hwpx/word.rs` styles, lists and theme of a Word file;
+  `src/hwpx/table.rs` tables
 - `src/numbering.rs` HWP counters to Word lists (numbering.xml)
 - `src/report.rs` loss report; `tests/convert.rs` in-memory documents
 

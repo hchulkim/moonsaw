@@ -2,10 +2,11 @@ use munseo::{convert, Format};
 use std::{env, fs, path::Path, process::ExitCode};
 
 const USAGE: &str = "\
-munseo - convert Korean HWP/HWPX documents
+munseo - convert Korean HWP/HWPX and Word documents
 
 USAGE:
     munseo convert <input.hwp|input.hwpx> <output.docx|output.pdf> [--force] [--strict]
+    munseo convert <input.docx> <output.hwpx> [--force] [--strict]
 
 OPTIONS:
     --force     overwrite the output file if it exists
@@ -46,7 +47,7 @@ fn run(input: &str, output: &str, force: bool, strict: bool) -> munseo::Result<E
         .extension()
         .and_then(|e| e.to_str())
         .and_then(Format::from_extension)
-        .ok_or("the output file must end in .docx or .pdf")?;
+        .ok_or("the output file must end in .docx, .pdf or .hwpx")?;
     if out.exists() && !force {
         return Err(format!("{output} already exists (use --force to replace it)").into());
     }

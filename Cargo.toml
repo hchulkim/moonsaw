@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 # HWP/HWPX parsing, layout and PDF rendering. Exact pin: its model changes often.
 rhwp = { version = "=0.9.3", default-features = false }
+# Reads the XML of Word documents. rhwp uses it too.
+roxmltree = "0.21"
 # Picks the fonts of a PDF. The version rhwp uses, so it is compiled in anyway.
 usvg = "0.45"
 zip = { version = "2", default-features = false, features = ["deflate"] }

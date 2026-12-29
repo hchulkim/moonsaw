@@ -2,10 +2,12 @@
 
 **Promise:** open anything, edit with Vim keys, save as anything, and never lose content silently.
 
-## v0.1 Converter: HWP/HWPX to DOCX and PDF
+## v0.1 Converter: HWP/HWPX to DOCX and PDF, DOCX to HWPX
 - [x] Text, character and paragraph styles, tables, footnotes, pictures, loss report
 - [x] Bullets and automatic numbering
 - [x] Headers, footers and page numbers
+- [x] DOCX to HWPX: text, styles, lists, tables, page size
+- [ ] DOCX to HWPX: pictures, headers, footers, page numbers, footnotes, floating tables
 - [ ] Links, equations
 - [ ] Text boxes and simple drawings in place
 - [ ] PCX and WMF/EMF pictures
