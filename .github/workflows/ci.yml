@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  test:
+  ubuntu:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -11,3 +11,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+  # Other distros use their own Rust package, as their users would.
+  distro:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: archlinux:latest
+            install: pacman -Syu --noconfirm --needed base-devel rust
+          - image: fedora:latest
+            install: dnf install -y gcc rust cargo
+    container: ${{ matrix.image }}
+    steps:
+      - run: ${{ matrix.install }}
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
