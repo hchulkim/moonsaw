@@ -117,8 +117,17 @@ impl Writer<'_> {
         }
         let head = self.head(p);
         let mut ppr = self.para_props(p, head.as_ref(), true);
-        let positions = p.control_text_positions();
+        let mut positions = p.control_text_positions();
         let chars: Vec<char> = p.text.chars().collect();
+        let size = Self::shape_id_at(p, 0)
+            .and_then(|id| self.char_shape(id))
+            .map_or(1000, |c| c.base_size);
+        for (pos, c) in positions.iter_mut().zip(&p.controls) {
+            // A table placed lower than the first line stands below the text.
+            if matches!(c, Control::Table(t) if between_lines(&t.common) && t.common.vertical_offset as i32 >= size / 2) {
+                *pos = chars.len();
+            }
+        }
         let mut runs = String::new();
         let mut wrote_block = false;
         let mut at = 0;
@@ -1193,12 +1202,14 @@ fn tabbed(ps: Option<&ParaShape>) -> bool {
 fn only_anchors_table(p: &Paragraph) -> bool {
     p.text.trim().is_empty()
         && p.controls.iter().any(|c| match c {
-            Control::Table(t) => {
-                let o = &t.common;
-                !o.treat_as_char && o.text_wrap == TextWrap::TopAndBottom && o.vert_rel_to == VertRelTo::Para
-            }
+            Control::Table(t) => between_lines(&t.common),
             _ => false,
         })
+}
+
+/// Whether an object stands between the lines, at a distance from its paragraph.
+fn between_lines(o: &CommonObjAttr) -> bool {
+    !o.treat_as_char && o.text_wrap == TextWrap::TopAndBottom && o.vert_rel_to == VertRelTo::Para
 }
 
 /// Rough width of a marker in a proportional font of size `em`.

@@ -8,7 +8,7 @@ use rhwp::model::{
     header_footer::{Header, HeaderFooterApply},
     image::Picture,
     paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph},
-    shape::Caption,
+    shape::{Caption, TextWrap, VertRelTo},
     style::{BorderFill, Bullet, CharShape, Fill, FillType, GradientFill, HeadType, Numbering, ParaShape, TabDef, TabItem},
     table::{Cell, Table},
 };
@@ -621,4 +621,35 @@ fn empty_lines_before_an_added_page_break_go() {
     let (mut zip, _) = write(vec![lines(&[0], para("표지")), blank(), blank(), text]);
     // Cover, section break and text.
     assert_eq!(part(&mut zip, "word/document.xml").matches("<w:p>").count(), 3);
+}
+
+#[test]
+fn a_table_below_its_heading_stays_below() {
+    let page = |vertical_offset| {
+        let mut table = Table {
+            row_count: 1,
+            col_count: 1,
+            cells: vec![Cell {
+                col_span: 1,
+                row_span: 1,
+                width: 5000,
+                paragraphs: vec![para("cell")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        table.common.text_wrap = TextWrap::TopAndBottom;
+        table.common.vert_rel_to = VertRelTo::Para;
+        table.common.vertical_offset = vertical_offset;
+        // The table's anchor comes before the text.
+        let heading = Paragraph {
+            controls: vec![Control::Table(Box::new(table))],
+            char_offsets: (8..15).collect(),
+            ..para("heading")
+        };
+        let xml = part(&mut write(vec![heading]).0, "word/document.xml");
+        xml.find("heading").unwrap() < xml.find("cell").unwrap()
+    };
+    assert!(page(1784));
+    assert!(!page(0));
 }
