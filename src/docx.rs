@@ -3,16 +3,19 @@
 //! Units: HWP uses 1/7200 inch, Word uses twips (1/1440 inch), so twips = hwp / 5.
 //! Paragraph margins and spacing are stored doubled in HWP, so those use / 10.
 
+use crate::numbering::{self, Lists, Marker, AUTO_INDENT};
 use crate::{Report, Result};
 use rhwp::model::{
-    control::Control,
+    control::{AutoNumber, AutoNumberType, Control},
     document::Document,
     image::{ImageEffect, Picture},
     paragraph::{ColumnBreakType, Paragraph},
     shape::{CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, TextWrap, VertAlign, VertRelTo},
-    style::{Alignment, BorderLine, BorderLineType, CharShape, HeadType, LineSpacingType, UnderlineType},
+    style::{Alignment, BorderLine, BorderLineType, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType},
     table::{Cell, Table, VerticalAlign},
 };
+use rhwp::renderer::layout::map_pua_bullet_char;
+use rhwp::renderer::{format_number, NumberFormat};
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -28,10 +31,13 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Report)> {
         notes: vec![],
         images: vec![],
         in_note: false,
+        lists: Lists::default(),
+        outline_id: 0,
     };
     let mut body = String::new();
     let last = doc.sections.len().saturating_sub(1);
     for (i, section) in doc.sections.iter().enumerate() {
+        w.outline_id = section.section_def.outline_numbering_id;
         for p in &section.paragraphs {
             w.paragraph(&mut body, p);
         }
@@ -57,22 +63,47 @@ struct Writer<'a> {
     notes: Vec<String>,
     images: Vec<Image>,
     in_note: bool,
+    lists: Lists,
+    /// The section's numbering for outline paragraphs that name none.
+    outline_id: u16,
+}
+
+/// A paragraph's bullet or number and where it puts the text, in twips from the left margin.
+struct Head {
+    marker: Marker,
+    /// Start of the marker.
+    marker_at: i32,
+    /// Start of the first line's text.
+    text_at: i32,
+    /// Start of the later lines.
+    rest_at: i32,
+    /// Estimated end of a marker too wide for its space.
+    wide_to: Option<i32>,
 }
 
 impl Writer<'_> {
     /// Write one HWP paragraph. Tables and text boxes are blocks in Word, so
     /// they split the paragraph at the position where HWP anchored them.
     fn paragraph(&mut self, out: &mut String, p: &Paragraph) {
-        let ppr = self.para_props(p);
+        let head = self.head(p);
+        let mut ppr = self.para_props(p, head.as_ref(), true);
         let positions = p.control_text_positions();
         let chars: Vec<char> = p.text.chars().collect();
         let mut runs = String::new();
         let mut wrote_block = false;
         let mut at = 0;
 
-        if matches!(p.column_type, ColumnBreakType::Page) && !p.page_break_synthesized {
+        // Before a number the break has to be a paragraph property, or the number stays behind.
+        if head.is_none() && breaks_page(p) {
             runs.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
         }
+        if let Some(Marker::Plain(text)) = head.as_ref().map(|h| &h.marker) {
+            self.report.lost("automatic number written as plain text");
+            let gap = if tabbed(self.shape_of(p)) { "\t" } else { " " };
+            let text: Vec<char> = text.chars().chain(gap.chars()).collect();
+            let _ = write!(runs, "<w:r>{}{}</w:r>", self.run_props_at(p, 0), run_text(&text));
+        }
+        let mut numbered = head.as_ref().is_some_and(|h| h.marker != Marker::Empty);
         let mut order: Vec<usize> = (0..p.controls.len()).collect();
         order.sort_by_key(|&i| positions.get(i).copied().unwrap_or(0));
         for i in order {
@@ -80,11 +111,23 @@ impl Writer<'_> {
             self.text(&mut runs, p, &chars, at, pos);
             at = pos;
             let mut block = String::new();
-            self.control(&mut runs, &mut block, &p.controls[i]);
+            match &p.controls[i] {
+                Control::AutoNumber(n) => {
+                    if self.auto_number(&mut runs, p, pos, n) && chars.get(pos) == Some(&' ') {
+                        at = pos + 1; // rhwp keeps a space where the number belongs
+                    }
+                }
+                c => self.control(&mut runs, &mut block, c),
+            }
             if !block.is_empty() {
-                if !runs.is_empty() {
+                if !runs.is_empty() || numbered {
                     let _ = write!(out, "<w:p>{ppr}{runs}</w:p>");
                     runs.clear();
+                    // Only the first piece of a split paragraph carries the number.
+                    if head.is_some() {
+                        ppr = self.para_props(p, head.as_ref(), false);
+                    }
+                    numbered = false;
                 }
                 // Word merges two tables that touch, so keep a tiny paragraph between them.
                 if out.ends_with("</w:tbl>") && block.starts_with("<w:tbl>") {
@@ -100,26 +143,175 @@ impl Writer<'_> {
         }
     }
 
-    fn text(&self, out: &mut String, p: &Paragraph, chars: &[char], from: usize, to: usize) {
-        let shape_at = |i: usize| -> Option<u32> {
-            let pos = p.char_offsets.get(i).copied().unwrap_or(i as u32);
-            p.char_shapes
-                .iter()
-                .take_while(|s| s.start_pos <= pos)
-                .last()
-                .or(p.char_shapes.first())
-                .map(|s| s.char_shape_id)
+    fn shape_of(&self, p: &Paragraph) -> Option<&ParaShape> {
+        self.doc.doc_info.para_shapes.get(p.para_shape_id as usize)
+    }
+
+    fn char_shape(&self, id: u32) -> Option<&CharShape> {
+        self.doc.doc_info.char_shapes.get(id as usize)
+    }
+
+    /// Count this paragraph if it has a bullet or number, and work out its indents.
+    fn head(&mut self, p: &Paragraph) -> Option<Head> {
+        let doc = self.doc;
+        let ps = doc.doc_info.para_shapes.get(p.para_shape_id as usize)?;
+        let tabbed = tabbed(Some(ps));
+        // HWP sizes a marker like the end of the paragraph unless it names a character shape.
+        let end = p.char_shapes.last();
+        let end = end.and_then(|s| doc.doc_info.char_shapes.get(s.char_shape_id as usize));
+        let (marker, attr, adjust, distance, shape, reserved) = match ps.head_type {
+            HeadType::None => return None,
+            HeadType::Bullet => {
+                let def = doc.doc_info.bullets.get((ps.numbering_id as usize).wrapping_sub(1));
+                let (symbol, attr, adjust, distance, shape) = match def {
+                    Some(b) => (b.bullet_char, b.attr, b.width_adjust, b.text_distance, b.char_shape_id),
+                    None if ps.numbering_id == 0 => ('●', AUTO_INDENT, 0, 50, u32::MAX),
+                    None => {
+                        self.report.lost("bullet character dropped");
+                        return None;
+                    }
+                };
+                let symbol = if def.is_some_and(|b| b.image_bullet > 0) {
+                    self.report.lost("picture bullet replaced by ●");
+                    '●'
+                } else {
+                    match map_pua_bullet_char(symbol) {
+                        '\u{FFFF}' | '\0' => {
+                            self.report.lost("bullet character dropped");
+                            return None;
+                        }
+                        '\u{AD}' => '-', // HWP draws a soft hyphen here
+                        c => c,
+                    }
+                };
+                if matches!(symbol as u32, 0xE000..=0xF8FF | 0xF0000..) {
+                    self.report.lost("bullet symbol needs its original font");
+                }
+                // A bullet without its own shape takes the paragraph's, but never its bold.
+                let rpr = match self.char_shape(shape) {
+                    Some(c) => self.run_props(c),
+                    None => r#"<w:rPr><w:b w:val="0"/></w:rPr>"#.into(),
+                };
+                let marker = self.lists.bullet(ps.numbering_id, ps.para_level, symbol, tabbed, &rpr);
+                (marker, attr, adjust, distance, shape, symbol.to_string())
+            }
+            HeadType::Number | HeadType::Outline => {
+                if only_anchors_table(p) {
+                    return None; // HWP does not count these
+                }
+                let outline = ps.head_type == HeadType::Outline;
+                let id = if outline && ps.numbering_id == 0 {
+                    self.outline_id
+                } else {
+                    ps.numbering_id
+                };
+                let default;
+                let def = match doc.doc_info.numberings.get((id as usize).wrapping_sub(1)) {
+                    Some(def) => def,
+                    None if outline => {
+                        default = numbering::default_outline();
+                        &default
+                    }
+                    None => {
+                        self.report.lost("automatic paragraph number dropped");
+                        return None;
+                    }
+                };
+                let mut lists = std::mem::take(&mut self.lists);
+                let marker = lists.number(def, id, ps.para_level, p.numbering_restart, tabbed, |shape| {
+                    self.char_shape(shape).map_or(String::new(), |c| self.run_props(c))
+                });
+                self.lists = lists;
+                let h = &def.heads[(ps.para_level as usize).min(def.heads.len() - 1)];
+                let reserved = numbering::reference_text(def, ps.para_level);
+                (marker, h.attr, h.width_adjust, h.text_distance, h.char_shape_id, reserved)
+            }
         };
+        let size = |c: Option<&CharShape>| c.map(|c| c.base_size).filter(|&s| s > 0);
+        let em = size(self.char_shape(shape)).or(size(end)).unwrap_or(1000);
+        // Attribute bit 2: use the marker's real width instead of a fixed cell per character.
+        let width = if attr & (1 << 2) != 0 {
+            natural_width(marker.text(), em)
+        } else {
+            reserved.chars().map(|c| if c.is_ascii() { em / 2 } else { em }).sum()
+        };
+        // Attribute bit 4: the distance is a length, not a percentage of the size.
+        let distance = if attr & (1 << 4) != 0 {
+            distance as i32
+        } else {
+            em * distance as i32 / 100
+        };
+        let room = (width + adjust as i32 + distance).max(0) / 5;
+        let indent = ps.indent / 10;
+        let (text_at, rest_at) = if attr & AUTO_INDENT != 0 {
+            let text_at = room.max(indent);
+            (text_at, text_at - indent)
+        } else {
+            (indent.max(0) + room, (-indent).max(0))
+        };
+        let marker_at = text_at - room;
+        let needs = (natural_width(marker.text(), em) + em / 20) / 5;
+        Some(Head {
+            marker,
+            marker_at,
+            text_at,
+            rest_at,
+            wide_to: (needs > room).then_some(marker_at + needs + em / 50),
+        })
+    }
+
+    /// Write a number that stands inside the text, as in "표 1". Returns whether it was handled.
+    fn auto_number(&mut self, runs: &mut String, p: &Paragraph, pos: usize, n: &AutoNumber) -> bool {
+        match n.number_type {
+            AutoNumberType::Page | AutoNumberType::TotalPage => {
+                self.report.lost("page number dropped");
+                return false;
+            }
+            // Word writes the number of a note itself.
+            AutoNumberType::Footnote | AutoNumberType::Endnote if self.in_note => return true,
+            _ => {}
+        }
+        self.report.lost("caption number written as plain text");
+        let number = if n.format == 0x81 {
+            n.user_symbol.to_string().repeat(n.assigned_number as usize)
+        } else {
+            format_number(n.assigned_number, NumberFormat::from_hwp_format(n.format))
+        };
+        // Unused decorations are NUL, which run_text leaves out.
+        let text: Vec<char> = [n.prefix_char]
+            .into_iter()
+            .chain(number.chars())
+            .chain([n.suffix_char])
+            .collect();
+        let _ = write!(runs, "<w:r>{}{}</w:r>", self.run_props_at(p, pos), run_text(&text));
+        true
+    }
+
+    fn shape_id_at(p: &Paragraph, i: usize) -> Option<u32> {
+        let pos = p.char_offsets.get(i).copied().unwrap_or(i as u32);
+        p.char_shapes
+            .iter()
+            .take_while(|s| s.start_pos <= pos)
+            .last()
+            .or(p.char_shapes.first())
+            .map(|s| s.char_shape_id)
+    }
+
+    fn run_props_at(&self, p: &Paragraph, i: usize) -> String {
+        Self::shape_id_at(p, i)
+            .and_then(|id| self.char_shape(id))
+            .map_or(String::new(), |c| self.run_props(c))
+    }
+
+    fn text(&self, out: &mut String, p: &Paragraph, chars: &[char], from: usize, to: usize) {
         let mut i = from;
         while i < to {
-            let id = shape_at(i);
+            let id = Self::shape_id_at(p, i);
             let mut end = i + 1;
-            while end < to && shape_at(end) == id {
+            while end < to && Self::shape_id_at(p, end) == id {
                 end += 1;
             }
-            let rpr = id
-                .and_then(|id| self.doc.doc_info.char_shapes.get(id as usize))
-                .map_or(String::new(), |c| self.run_props(c));
+            let rpr = self.run_props_at(p, i);
             let _ = write!(out, "<w:r>{rpr}{}</w:r>", run_text(&chars[i..end]));
             i = end;
         }
@@ -141,7 +333,8 @@ impl Writer<'_> {
             Control::Hyperlink(_) | Control::Field(_) => self.report.lost("link or field kept as plain text"),
             Control::Form(_) => self.report.lost("form control dropped"),
             Control::HiddenComment(_) => self.report.lost("hidden comment dropped"),
-            Control::AutoNumber(_) | Control::NewNumber(_) => self.report.lost("automatic number dropped"),
+            // rhwp has already applied restarts to the numbers of captions.
+            Control::NewNumber(n) if n.number_type == AutoNumberType::Page => self.report.lost("page number restart dropped"),
             Control::Ruby(_) | Control::CharOverlap(_) => self.report.lost("ruby or overlapped text dropped"),
             Control::Unknown(_) => self.report.lost("unknown object dropped"),
             Control::ColumnDef(c) if c.column_count > 1 => self.report.lost("multi-column layout flattened"),
@@ -156,10 +349,12 @@ impl Writer<'_> {
             return;
         }
         self.in_note = true;
+        self.lists.enter();
         let mut xml = String::new();
         for p in paragraphs {
             self.paragraph(&mut xml, p);
         }
+        self.lists.leave();
         self.in_note = false;
         let mark = r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>"#;
         let xml = match xml.find("</w:pPr>") {
@@ -187,9 +382,11 @@ impl Writer<'_> {
             _ => match s.drawing().and_then(|d| d.text_box.as_ref()) {
                 Some(tb) => {
                     self.report.lost("text box moved into the body text");
+                    self.lists.enter();
                     for p in &tb.paragraphs {
                         self.paragraph(block, p);
                     }
+                    self.lists.leave();
                 }
                 None => self.report.lost("drawing dropped"),
             },
@@ -386,13 +583,30 @@ impl Writer<'_> {
         out.push_str("</w:tc>");
     }
 
-    fn para_props(&mut self, p: &Paragraph) -> String {
+    /// `first` is false for the later pieces of a paragraph that a table splits.
+    fn para_props(&mut self, p: &Paragraph, head: Option<&Head>, first: bool) -> String {
         let mut s = String::from("<w:pPr>");
         if let Some(ps) = self.doc.doc_info.para_shapes.get(p.para_shape_id as usize) {
-            match ps.head_type {
-                HeadType::None => {}
-                HeadType::Bullet => self.report.lost("bullet character dropped"),
-                HeadType::Number | HeadType::Outline => self.report.lost("automatic paragraph number dropped"),
+            if let Some(h) = head.filter(|_| first) {
+                if breaks_page(p) {
+                    s.push_str("<w:pageBreakBefore/>");
+                }
+                if let Marker::List { num_id, level, .. } = h.marker {
+                    let _ = write!(
+                        s,
+                        r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>"#
+                    );
+                }
+                // The gap after the marker is a tab. Word stops by itself at the later lines' indent.
+                let left = ps.margin_left / 10;
+                let stop = (h.text_at != h.rest_at).then_some(h.text_at);
+                if h.marker != Marker::Empty && tabbed(Some(ps)) && (stop.is_some() || h.wide_to.is_some()) {
+                    s.push_str("<w:tabs>");
+                    for at in stop.into_iter().chain(h.wide_to) {
+                        let _ = write!(s, r#"<w:tab w:val="left" w:pos="{}"/>"#, left + at);
+                    }
+                    s.push_str("</w:tabs>");
+                }
             }
             // HWP percentages are of the font size, Word's are of the font's own line height,
             // which is roughly 1.3 times larger in Korean fonts. Hence the 10 / 13.
@@ -415,17 +629,23 @@ impl Writer<'_> {
                 ps.spacing_after.max(0) / 10
             );
             // In HWP a hanging indent moves the later lines right; Word needs that added to `left`.
-            let hang = (-ps.indent).max(0) / 10;
+            let indent = ps.indent / 10;
+            let (start, rest) = match head {
+                Some(h) if !first => (h.rest_at, h.rest_at),
+                Some(h) if h.marker == Marker::Empty => (h.text_at, h.rest_at),
+                Some(h) => (h.marker_at, h.rest_at),
+                None => (indent.max(0), (-indent).max(0)),
+            };
             let _ = write!(
                 s,
                 r#"<w:ind w:left="{}" w:right="{}" "#,
-                ps.margin_left / 10 + hang,
+                ps.margin_left / 10 + rest,
                 ps.margin_right / 10
             );
-            let _ = if hang > 0 {
-                write!(s, r#"w:hanging="{hang}"/>"#)
+            let _ = if rest > start {
+                write!(s, r#"w:hanging="{}"/>"#, rest - start)
             } else {
-                write!(s, r#"w:firstLine="{}"/>"#, ps.indent / 10)
+                write!(s, r#"w:firstLine="{}"/>"#, start - rest)
             };
             let jc = match ps.alignment {
                 Alignment::Justify => "both",
@@ -435,6 +655,10 @@ impl Writer<'_> {
                 Alignment::Distribute | Alignment::Split => "distribute",
             };
             let _ = write!(s, r#"<w:jc w:val="{jc}"/>"#);
+            // Word formats a number like the paragraph mark, HWP like the end of the paragraph.
+            if head.is_some() {
+                s.push_str(&self.run_props_at(p, usize::MAX));
+            }
         }
         s.push_str("</w:pPr>");
         s
@@ -469,8 +693,11 @@ impl Writer<'_> {
         if c.ratios[0] != 100 && c.ratios[0] != 0 {
             let _ = write!(s, r#"<w:w w:val="{}"/>"#, c.ratios[0]);
         }
-        let half_points = (c.base_size * c.relative_sizes[0].max(1) as i32 / 100 / 50).max(2);
-        let _ = write!(s, r#"<w:sz w:val="{half_points}"/>"#);
+        // A size of 0 means "as the text around it".
+        if c.base_size > 0 {
+            let half_points = (c.base_size * c.relative_sizes[0].max(1) as i32 / 100 / 50).max(2);
+            let _ = write!(s, r#"<w:sz w:val="{half_points}"/>"#);
+        }
         if matches!(c.underline_type, UnderlineType::Bottom) {
             s.push_str(r#"<w:u w:val="single"/>"#);
         }
@@ -492,7 +719,14 @@ impl Writer<'_> {
             zip.write_all(data)?;
             Ok(())
         };
-        put("[Content_Types].xml", format!(r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#).as_bytes())?;
+        let lists = self.lists.xml();
+        let list_type = match lists {
+            Some(_) => {
+                r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#
+            }
+            None => "",
+        };
+        put("[Content_Types].xml", format!(r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>{list_type}</Types>"#).as_bytes())?;
         put("_rels/.rels", format!(r#"{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#).as_bytes())?;
         put(
             "word/document.xml",
@@ -509,6 +743,14 @@ impl Writer<'_> {
         let mut rels = format!(
             r#"{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNotes" Type="{REL}/footnotes" Target="footnotes.xml"/>"#
         );
+        if let Some(lists) = lists {
+            let _ = write!(
+                rels,
+                r#"<Relationship Id="rLists" Type="{REL}/numbering" Target="numbering.xml"/>"#
+            );
+            let xml = format!("{XML}<w:numbering {NS}>{lists}</w:numbering>");
+            put("word/numbering.xml", xml.as_bytes())?;
+        }
         for (i, img) in self.images.iter().enumerate() {
             let _ = write!(
                 rels,
@@ -525,6 +767,38 @@ impl Writer<'_> {
 }
 
 const SPACER: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>"#;
+
+fn breaks_page(p: &Paragraph) -> bool {
+    matches!(p.column_type, ColumnBreakType::Page) && !p.page_break_synthesized
+}
+
+/// Tabs misbehave in centred text, so there a space separates marker and text.
+fn tabbed(ps: Option<&ParaShape>) -> bool {
+    ps.is_some_and(|ps| matches!(ps.alignment, Alignment::Justify | Alignment::Left))
+}
+
+/// An empty paragraph that only holds the anchor of a table standing between the lines.
+fn only_anchors_table(p: &Paragraph) -> bool {
+    p.text.trim().is_empty()
+        && p.controls.iter().any(|c| match c {
+            Control::Table(t) => {
+                let o = &t.common;
+                !o.treat_as_char && o.text_wrap == TextWrap::TopAndBottom && o.vert_rel_to == VertRelTo::Para
+            }
+            _ => false,
+        })
+}
+
+/// Rough width of a marker in a proportional font of size `em`.
+fn natural_width(text: &str, em: i32) -> i32 {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() => em * 55 / 100,
+            c if c.is_ascii() => em * 35 / 100,
+            _ => em,
+        })
+        .sum()
+}
 
 /// Column widths in twips. Single-column cells give exact widths; columns known
 /// only through merged cells share what is left of the merged width.
@@ -670,7 +944,7 @@ fn color(c: u32) -> String {
     format!("{:02X}{:02X}{:02X}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     s.chars()
         .filter(|c| *c as u32 >= 0x20)

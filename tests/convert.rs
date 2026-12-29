@@ -2,10 +2,11 @@
 
 use munseo::docx;
 use rhwp::model::{
-    control::Control,
+    control::{AutoNumber, AutoNumberType, Control},
     document::{Document, Section},
     footnote::Footnote,
     paragraph::Paragraph,
+    style::{Bullet, CharShape, HeadType, Numbering, ParaShape},
     table::{Cell, Table},
 };
 use std::io::{Cursor, Read};
@@ -95,4 +96,145 @@ fn footnotes_are_real_footnotes() {
 fn losses_are_reported() {
     let (_, report) = write(vec![with(Control::Equation(Box::default()))]);
     assert_eq!(report.count("equation dropped"), 1);
+}
+
+/// Paragraph shapes: 0 plain, 1 numbered level 1, 2 numbered level 2, 3 bullet.
+fn list_document(paragraphs: Vec<Paragraph>) -> Document {
+    let shape = |head_type, para_level| ParaShape {
+        head_type,
+        para_level,
+        numbering_id: 1,
+        ..Default::default()
+    };
+    let mut numbering = Numbering {
+        level_start_numbers: [1; 10],
+        ..Default::default()
+    };
+    numbering.level_formats[0] = "^1.".into();
+    numbering.level_formats[1] = "^2)".into();
+    numbering.heads[1].number_format = 8;
+    for head in &mut numbering.heads {
+        head.attr = 1 << 3;
+        head.text_distance = 50;
+        head.char_shape_id = u32::MAX;
+    }
+    let mut doc = Document::default();
+    doc.doc_info.char_shapes = vec![CharShape {
+        base_size: 1000,
+        ..Default::default()
+    }];
+    doc.doc_info.para_shapes = vec![
+        shape(HeadType::None, 0),
+        shape(HeadType::Number, 0),
+        shape(HeadType::Number, 1),
+        shape(HeadType::Bullet, 0),
+    ];
+    doc.doc_info.numberings = vec![numbering];
+    doc.doc_info.bullets = vec![Bullet {
+        bullet_char: '\u{F06C}',
+        attr: 1 << 3,
+        text_distance: 50,
+        char_shape_id: u32::MAX,
+        ..Default::default()
+    }];
+    doc.sections = vec![Section {
+        paragraphs,
+        ..Default::default()
+    }];
+    doc
+}
+
+fn shaped(para_shape_id: u16, p: Paragraph) -> Paragraph {
+    Paragraph { para_shape_id, ..p }
+}
+
+fn write_doc(doc: &Document) -> (zip::ZipArchive<Cursor<Vec<u8>>>, munseo::Report) {
+    let (bytes, report) = docx::write(doc).unwrap();
+    (zip::ZipArchive::new(Cursor::new(bytes)).unwrap(), report)
+}
+
+#[test]
+fn numbers_and_bullets_become_word_lists() {
+    let doc = list_document(vec![
+        shaped(1, para("첫째")),
+        shaped(2, para("가지")),
+        shaped(1, para("둘째")),
+        shaped(3, para("점")),
+        para("본문"),
+    ]);
+    let (mut zip, report) = write_doc(&doc);
+    assert!(report.is_empty(), "{report}");
+    let xml = part(&mut zip, "word/document.xml");
+    let item = |level, num| format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>"#);
+    assert_eq!(xml.matches(&item(0, 1)).count(), 2);
+    assert_eq!(xml.matches(&item(1, 1)).count(), 1);
+    assert_eq!(xml.matches(&item(0, 2)).count(), 1);
+    assert_eq!(xml.matches("<w:numPr>").count(), 4);
+    // "1." is one 10 pt cell, plus half a cell of distance: 300 twips.
+    assert!(xml.contains(r#"<w:ind w:left="300" w:right="0" w:hanging="300"/>"#));
+    let lists = part(&mut zip, "word/numbering.xml");
+    assert!(lists.contains(r#"<w:numFmt w:val="ganada"/><w:suff w:val="tab"/><w:lvlText w:val="%2)"/>"#));
+    assert!(lists.contains(r#"<w:lvlText w:val="●"/>"#));
+    assert!(part(&mut zip, "[Content_Types].xml").contains("/word/numbering.xml"));
+    assert!(part(&mut zip, "word/_rels/document.xml.rels").contains(r#"Target="numbering.xml""#));
+}
+
+#[test]
+fn documents_without_lists_have_no_numbering_part() {
+    let (mut zip, _) = write(vec![para("본문")]);
+    assert!(zip.by_name("word/numbering.xml").is_err());
+}
+
+#[test]
+fn numbers_word_lacks_are_written_out_and_reported() {
+    let mut doc = list_document(vec![shaped(2, para("항목"))]);
+    doc.doc_info.numberings[0].heads[1].number_format = 9;
+    let (mut zip, report) = write_doc(&doc);
+    let xml = part(&mut zip, "word/document.xml");
+    assert!(xml.contains("㉮)</w:t><w:tab/>") && !xml.contains("<w:numPr>"));
+    assert_eq!(report.count("automatic number written as plain text"), 1);
+}
+
+#[test]
+fn a_paragraph_split_by_a_table_is_numbered_once() {
+    let table = Table {
+        row_count: 1,
+        col_count: 1,
+        cells: vec![Cell {
+            width: 5000,
+            paragraphs: vec![para("칸")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut p = para("앞뒤");
+    // A table takes eight units of the text, here between the two characters.
+    p.char_offsets = vec![0, 9];
+    p.controls = vec![Control::Table(Box::new(table))];
+    let (mut zip, _) = write_doc(&list_document(vec![shaped(1, p)]));
+    let xml = part(&mut zip, "word/document.xml");
+    let (front, table, back) = (xml.find("앞").unwrap(), xml.find("칸").unwrap(), xml.find("뒤").unwrap());
+    assert!(front < table && table < back);
+    assert_eq!(xml.matches("<w:numPr>").count(), 1);
+}
+
+#[test]
+fn caption_numbers_are_kept() {
+    let mut p = para("표   제목");
+    p.char_offsets = vec![0, 1, 2, 10, 11, 12];
+    p.controls = vec![Control::AutoNumber(AutoNumber {
+        number_type: AutoNumberType::Table,
+        assigned_number: 3,
+        suffix_char: '.',
+        ..Default::default()
+    })];
+    let (mut zip, report) = write(vec![p]);
+    let xml = part(&mut zip, "word/document.xml");
+    let text: String = xml
+        .split("<w:t xml:space=\"preserve\">")
+        .skip(1)
+        .map(|s| s.split('<').next().unwrap())
+        .collect();
+    assert_eq!(text, "표 3. 제목");
+    assert_eq!(report.count("caption number written as plain text"), 1);
 }

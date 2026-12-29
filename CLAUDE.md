@@ -12,6 +12,7 @@ for scope and design decisions before starting a feature.
 ## Layout
 - `src/main.rs` command line; `src/lib.rs` entry point `convert()`
 - `src/docx.rs` rhwp model to WordprocessingML; `src/pdf.rs` rhwp pages to PDF
+- `src/numbering.rs` HWP counters to Word lists (numbering.xml)
 - `src/report.rs` loss report; `tests/convert.rs` in-memory documents
 
 ## Rules
@@ -23,11 +24,11 @@ for scope and design decisions before starting a feature.
 
 ## Checking output
 Convert, then `soffice --headless --convert-to pdf out.docx`, and compare the page images with
-munseo's own PDF of the same input. Also open results in real Word: this has not been done yet.
+munseo's own PDF of the same input. If Korean shows as boxes on a Mac, LibreOffice is not finding
+the system fonts: point FONTCONFIG_FILE at a config that lists /System/Library/Fonts. Also open results in real Word: this has not been done yet.
 
 ## Known gaps, in suggested order
-1. Bullets and automatic numbering (need numbering.xml)
-2. Headers, footers and page numbers
-3. The DOCX of dense documents runs longer than the original (13 pages against 9 in one press
+1. Headers, footers and page numbers
+2. The DOCX of dense documents runs longer than the original (13 pages against 9 in one press
    release; a one-page form became two). Look at line spacing and row heights first.
-4. Percent line spacing uses an approximate 10/13 factor in `para_props`.
+3. Percent line spacing uses an approximate 10/13 factor in `para_props`.
