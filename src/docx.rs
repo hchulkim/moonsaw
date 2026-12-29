@@ -23,6 +23,9 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
+mod pages;
+use pages::Pages;
+
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
 const XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -34,6 +37,9 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Report)> {
         notes: vec![],
         images: vec![],
         in_note: false,
+        in_band: false,
+        new_page: false,
+        pages: Pages::new(&doc.sections),
         lists: Lists::default(),
         outline_id: 0,
         body: 0,
@@ -45,14 +51,11 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Report)> {
         w.body = body_width(&section.section_def.page_def);
         w.width = w.body;
         w.outline_id = section.section_def.outline_numbering_id;
-        for p in &section.paragraphs {
-            w.paragraph(&mut body, p);
-        }
-        let sect = sect_pr(&section.section_def.page_def);
+        let sect = w.section(&mut body, section);
         if i == last {
             body.push_str(&sect);
         } else {
-            let _ = write!(body, "<w:p><w:pPr>{sect}</w:pPr></w:p>");
+            body.push_str(&pages::section_break(&sect));
         }
     }
     let bytes = w.package(&body)?;
@@ -70,6 +73,10 @@ struct Writer<'a> {
     notes: Vec<String>,
     images: Vec<Image>,
     in_note: bool,
+    in_band: bool,
+    /// The next paragraph begins a page.
+    new_page: bool,
+    pages: Pages<'a>,
     lists: Lists,
     /// The section's numbering for outline paragraphs that name none.
     outline_id: u16,
@@ -111,10 +118,11 @@ impl Writer<'_> {
         let mut has_ink = false;
 
         // Before a number the break has to be a paragraph property, or the number stays behind.
-        if head.is_none() && breaks_page(p) {
+        if head.is_none() && self.new_page {
             runs.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
             has_ink = true;
         }
+        self.new_page = false;
         if let Some(Marker::Plain(text)) = head.as_ref().map(|h| &h.marker) {
             self.report.lost("automatic number written as plain text");
             has_ink = true;
@@ -431,8 +439,9 @@ impl Writer<'_> {
     fn auto_number(&mut self, runs: &mut String, p: &Paragraph, pos: usize, n: &AutoNumber) -> bool {
         match n.number_type {
             AutoNumberType::Page | AutoNumberType::TotalPage => {
-                self.report.lost("page number dropped");
-                return false;
+                let rpr = self.run_props_at(p, pos);
+                self.page_field(runs, &rpr, n);
+                return true;
             }
             // Word writes the number of a note itself.
             AutoNumberType::Footnote | AutoNumberType::Endnote if self.in_note => return true,
@@ -508,14 +517,18 @@ impl Writer<'_> {
                 self.report.lost("endnote written as a footnote");
                 self.note(runs, &n.paragraphs);
             }
-            Control::Header(_) | Control::Footer(_) => self.report.lost("header or footer dropped"),
-            Control::PageNumberPos(_) => self.report.lost("page number dropped"),
+            // The section writer places these, unless they hide where HWP shows nothing sensible.
+            Control::Header(_) | Control::Footer(_) | Control::PageNumberPos(_) if self.in_note || self.in_band => {
+                self.report.lost("header or footer inside a note, header or footer dropped");
+            }
             Control::Equation(_) => self.report.lost("equation dropped"),
             Control::Hyperlink(_) | Control::Field(_) => self.report.lost("link or field kept as plain text"),
             Control::Form(_) => self.report.lost("form control dropped"),
             Control::HiddenComment(_) => self.report.lost("hidden comment dropped"),
             // rhwp has already applied restarts to the numbers of captions.
-            Control::NewNumber(n) if n.number_type == AutoNumberType::Page => self.report.lost("page number restart dropped"),
+            Control::NewNumber(n) if n.number_type == AutoNumberType::Page && (self.in_note || self.in_band) => {
+                self.report.lost("page number restart dropped")
+            }
             Control::Ruby(_) | Control::CharOverlap(_) => self.report.lost("ruby or overlapped text dropped"),
             Control::Unknown(_) => self.report.lost("unknown object dropped"),
             Control::ColumnDef(c) if c.column_count > 1 => self.report.lost("multi-column layout flattened"),
@@ -525,8 +538,8 @@ impl Writer<'_> {
     }
 
     fn note(&mut self, runs: &mut String, paragraphs: &[Paragraph]) {
-        if self.in_note {
-            self.report.lost("note inside a note dropped");
+        if self.in_note || self.in_band {
+            self.report.lost("note inside a note, header or footer dropped");
             return;
         }
         self.in_note = true;
@@ -784,7 +797,7 @@ impl Writer<'_> {
     fn para_props(&mut self, p: &Paragraph, head: Option<&Head>, first: bool) -> String {
         let mut s = String::from("<w:pPr>");
         if let Some(ps) = self.doc.doc_info.para_shapes.get(p.para_shape_id as usize) {
-            if head.is_some() && first && breaks_page(p) {
+            if head.is_some() && first && self.new_page {
                 s.push_str("<w:pageBreakBefore/>");
             }
             let mut stops = self.tab_stops(p, ps);
@@ -956,7 +969,15 @@ impl Writer<'_> {
             }
             None => "",
         };
-        put("[Content_Types].xml", format!(r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>{list_type}</Types>"#).as_bytes())?;
+        let mut part_types = String::new();
+        for (i, (kind, _)) in self.pages.parts.iter().enumerate() {
+            let _ = write!(
+                part_types,
+                r#"<Override PartName="/word/{kind}{}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#,
+                i + 1
+            );
+        }
+        put("[Content_Types].xml", format!(r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>{list_type}{part_types}</Types>"#).as_bytes())?;
         put("_rels/.rels", format!(r#"{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#).as_bytes())?;
         put(
             "word/document.xml",
@@ -973,10 +994,11 @@ impl Writer<'_> {
         let mut rels = format!(
             r#"{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNotes" Type="{REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rSettings" Type="{REL}/settings" Target="settings.xml"/>"#
         );
+        let facing = if self.pages.facing { "<w:evenAndOddHeaders/>" } else { "" };
         // HWP puts default tab stops 40 pt apart.
         put(
             "word/settings.xml",
-            format!(r#"{XML}<w:settings {NS}><w:defaultTabStop w:val="800"/></w:settings>"#).as_bytes(),
+            format!(r#"{XML}<w:settings {NS}><w:defaultTabStop w:val="800"/>{facing}</w:settings>"#).as_bytes(),
         )?;
         if let Some(lists) = lists {
             let _ = write!(
@@ -986,13 +1008,38 @@ impl Writer<'_> {
             let xml = format!("{XML}<w:numbering {NS}>{lists}</w:numbering>");
             put("word/numbering.xml", xml.as_bytes())?;
         }
-        for (i, img) in self.images.iter().enumerate() {
-            let _ = write!(
-                rels,
+        let image = |i: usize| {
+            format!(
                 r#"<Relationship Id="rImg{0}" Type="{REL}/image" Target="media/image{0}.{1}"/>"#,
                 i + 1,
-                img.ext
+                self.images[i].ext
+            )
+        };
+        for (i, (kind, xml)) in self.pages.parts.iter().enumerate() {
+            let n = i + 1;
+            let _ = write!(
+                rels,
+                r#"<Relationship Id="rPart{n}" Type="{REL}/{kind}" Target="{kind}{n}.xml"/>"#
             );
+            let tag = if *kind == "header" { "hdr" } else { "ftr" };
+            put(
+                &format!("word/{kind}{n}.xml"),
+                format!("{XML}<w:{tag} {NS}>{xml}</w:{tag}>").as_bytes(),
+            )?;
+            // A part finds its pictures through relationships of its own.
+            let images: String = (0..self.images.len())
+                .filter(|i| xml.contains(&format!(r#""rImg{}""#, i + 1)))
+                .map(image)
+                .collect();
+            if !images.is_empty() {
+                let xml = format!(
+                    r#"{XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{images}</Relationships>"#
+                );
+                put(&format!("word/_rels/{kind}{n}.xml.rels"), xml.as_bytes())?;
+            }
+        }
+        for (i, img) in self.images.iter().enumerate() {
+            rels.push_str(&image(i));
             put(&format!("word/media/image{}.{}", i + 1, img.ext), &img.data)?;
         }
         rels.push_str("</Relationships>");
@@ -1062,8 +1109,10 @@ fn column_width(c: &rhwp::model::page::ColumnDef, body: i32) -> i32 {
     }
 }
 
-fn breaks_page(p: &Paragraph) -> bool {
-    matches!(p.column_type, ColumnBreakType::Page) && !p.page_break_synthesized
+/// Whether a paragraph of the body text always begins a page, by a break or by its shape.
+fn breaks_page(doc: &Document, p: &Paragraph) -> bool {
+    let shape = doc.doc_info.para_shapes.get(p.para_shape_id as usize);
+    matches!(p.column_type, ColumnBreakType::Page) && !p.page_break_synthesized || shape.is_some_and(|ps| ps.attr1 >> 19 & 1 == 1)
 }
 
 /// Tabs misbehave in centred text, so there a space separates marker and text.
@@ -1177,7 +1226,8 @@ fn border(out: &mut String, name: &str, b: &BorderLine) {
     );
 }
 
-fn sect_pr(p: &rhwp::model::page::PageDef) -> String {
+/// `refs` names the headers and footers; `rest` holds what follows the margins.
+fn sect_pr(p: &rhwp::model::page::PageDef, refs: &str, rest: &str) -> String {
     let (mut w, mut h) = (p.width / 5, p.height / 5);
     if w == 0 || h == 0 {
         (w, h) = (11906, 16838);
@@ -1193,7 +1243,7 @@ fn sect_pr(p: &rhwp::model::page::PageDef) -> String {
     };
     // HWP measures the body from the header/footer band, Word from the page edge.
     format!(
-        r#"<w:sectPr><w:pgSz w:w="{w}" w:h="{h}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/></w:sectPr>"#,
+        r#"<w:sectPr>{refs}<w:pgSz w:w="{w}" w:h="{h}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{rest}</w:sectPr>"#,
         (p.margin_top + p.margin_header) / 5,
         p.margin_right / 5,
         (p.margin_bottom + p.margin_footer) / 5,

@@ -22,8 +22,8 @@ It prints a warning for everything the conversion dropped or simplified.
 | TeX, Markdown, DOC | planned | planned |
 
 DOCX output covers text, fonts, paragraph layout, bullets, automatic numbering, tab stops,
-nested and merged tables, footnotes and PNG/JPEG/GIF/BMP pictures. It does not yet cover headers, footers,
-page numbers, equations, charts, drawings or live links.
+nested and merged tables, footnotes, headers, footers, page numbers and PNG/JPEG/GIF/BMP pictures. It does not yet cover
+equations, charts, drawings or live links.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md). HWP parsing and page layout come from
 [rhwp](https://github.com/edwardkim/rhwp) (MIT).

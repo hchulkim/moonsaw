@@ -2,11 +2,12 @@
 
 use munseo::docx;
 use rhwp::model::{
-    control::{AutoNumber, AutoNumberType, Control},
+    control::{AutoNumber, AutoNumberType, Control, NewNumber, PageHide, PageNumberPos},
     document::{Document, Section},
     footnote::Footnote,
+    header_footer::{Header, HeaderFooterApply},
     image::Picture,
-    paragraph::{CharShapeRef, Paragraph},
+    paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph},
     shape::Caption,
     style::{BorderFill, Bullet, CharShape, Fill, FillType, GradientFill, HeadType, Numbering, ParaShape, TabDef, TabItem},
     table::{Cell, Table},
@@ -370,4 +371,162 @@ fn old_hangul_warns_about_fonts() {
     let (mut zip, report) = write(vec![para("\u{F53A}글")]);
     assert!(part(&mut zip, "word/document.xml").contains("\u{1112}\u{119E}\u{11AB}글"));
     assert_eq!(report.count("old Hangul comes apart without a font that supports it"), 1);
+}
+
+/// Lines at the given heights on the page.
+fn lines(heights: &[i32], p: Paragraph) -> Paragraph {
+    let line = |&vertical_pos| LineSeg {
+        vertical_pos,
+        ..Default::default()
+    };
+    Paragraph {
+        line_segs: heights.iter().map(line).collect(),
+        ..p
+    }
+}
+
+fn page_number(position: u8) -> Control {
+    Control::PageNumberPos(PageNumberPos {
+        position,
+        dash_char: '-',
+        ..Default::default()
+    })
+}
+
+fn restart(number: u16) -> Control {
+    Control::NewNumber(NewNumber {
+        number_type: AutoNumberType::Page,
+        number,
+    })
+}
+
+fn hide_number() -> Control {
+    Control::PageHide(PageHide {
+        hide_page_num: true,
+        ..Default::default()
+    })
+}
+
+fn header(apply_to: HeaderFooterApply, text: &str) -> Control {
+    Control::Header(Box::new(Header {
+        apply_to,
+        paragraphs: vec![para(text)],
+        ..Default::default()
+    }))
+}
+
+fn sections(xml: &str) -> Vec<&str> {
+    xml.split("<w:sectPr>").skip(1).collect()
+}
+
+#[test]
+fn headers_and_page_numbers_become_word_parts() {
+    let mut first = para("본문");
+    first.controls = vec![header(HeaderFooterApply::Both, "머리말"), page_number(5)];
+    let (mut zip, report) = write(vec![first]);
+    assert!(report.is_empty(), "{report}");
+    assert!(part(&mut zip, "word/header1.xml").contains("머리말"));
+    let footer = part(&mut zip, "word/footer2.xml");
+    assert!(footer.contains(r#"<w:jc w:val="center"/>"#) && footer.contains(r#"w:instr=" PAGE ""#));
+    assert!(footer.contains("- </w:t>") && footer.contains("> -</w:t>"));
+    let xml = part(&mut zip, "word/document.xml");
+    assert!(xml.contains(
+        r#"<w:headerReference w:type="default" r:id="rPart1"/><w:footerReference w:type="default" r:id="rPart2"/><w:pgSz"#
+    ));
+    assert!(!xml.contains("머리말"));
+    assert!(part(&mut zip, "[Content_Types].xml").contains("/word/footer2.xml"));
+    assert!(part(&mut zip, "word/_rels/document.xml.rels").contains(r#"Id="rPart2""#));
+}
+
+#[test]
+fn odd_and_even_pages_differ() {
+    let mut first = para("본문");
+    first.controls = vec![
+        header(HeaderFooterApply::Odd, "홀수"),
+        header(HeaderFooterApply::Even, "짝수"),
+        page_number(8),
+    ];
+    let (mut zip, _) = write(vec![first]);
+    assert!(part(&mut zip, "word/settings.xml").contains("<w:evenAndOddHeaders/>"));
+    assert!(part(&mut zip, "word/header1.xml").contains("홀수"));
+    assert!(part(&mut zip, "word/header2.xml").contains("짝수"));
+    assert!(part(&mut zip, "word/footer3.xml").contains(r#"<w:jc w:val="right"/>"#));
+    assert!(part(&mut zip, "word/footer4.xml").contains(r#"<w:jc w:val="left"/>"#));
+}
+
+#[test]
+fn a_cover_hides_its_number_and_the_text_restarts() {
+    let mut cover = para("표지");
+    cover.controls = vec![page_number(5), hide_number()];
+    let mut text = para("본문");
+    text.column_type = ColumnBreakType::Page;
+    text.controls = vec![restart(1)];
+    let (mut zip, report) = write(vec![cover, text]);
+    assert!(report.is_empty(), "{report}");
+    let xml = part(&mut zip, "word/document.xml");
+    let sections = sections(&xml);
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].contains("<w:titlePg/></w:sectPr>") && sections[0].contains(r#"w:type="first""#));
+    assert!(sections[1].contains(r#"<w:pgNumType w:start="1"/>"#) && !sections[1].contains("titlePg"));
+    // The section already begins a page, so the break must not come twice.
+    assert!(!xml.contains(r#"w:type="page""#));
+}
+
+#[test]
+fn changes_after_a_page_turn_of_the_layout() {
+    let mut text = lines(&[0], para("본문"));
+    text.controls = vec![restart(1)];
+    // The page turns before a paragraph: Word can start a section there.
+    let first = || lines(&[0, 1000], para("앞쪽"));
+    let (mut zip, report) = write(vec![first(), text.clone()]);
+    assert!(part(&mut zip, "word/document.xml").contains(r#"<w:pgNumType w:start="1"/>"#));
+    assert_eq!(
+        report.count("page break added where headers, footers or page numbers change"),
+        1
+    );
+    // It turns inside one: there is no place for it.
+    text.line_segs[0].vertical_pos = 1000;
+    let (mut zip, report) = write(vec![lines(&[5000, 0], para("앞쪽")), text.clone()]);
+    assert!(!part(&mut zip, "word/document.xml").contains("pgNumType"));
+    assert_eq!(report.count("page number restart dropped"), 1);
+    // Unless the page before shows no number and can count one less.
+    let mut cover = lines(&[0, 0], para("표지"));
+    cover.controls = vec![hide_number()];
+    let (mut zip, report) = write(vec![cover, text]);
+    assert!(part(&mut zip, "word/document.xml").contains(r#"<w:pgNumType w:start="0"/>"#));
+    assert_eq!(report.count("page number restart dropped"), 0);
+}
+
+#[test]
+fn page_numbers_in_the_text_are_fields() {
+    let number = |number_type, format| {
+        Control::AutoNumber(AutoNumber {
+            number_type,
+            format,
+            ..Default::default()
+        })
+    };
+    let (mut zip, report) = write(vec![
+        with(number(AutoNumberType::Page, 3)),
+        with(number(AutoNumberType::TotalPage, 0)),
+    ]);
+    let xml = part(&mut zip, "word/document.xml");
+    assert!(xml.contains(r#"w:instr=" PAGE \* roman ""#) && xml.contains(r#"w:instr=" NUMPAGES \* Arabic ""#));
+    assert!(report.is_empty(), "{report}");
+}
+
+#[test]
+fn paragraphs_that_always_begin_a_page_do_so() {
+    let mut doc = list_document(vec![para("앞"), shaped(1, para("뒤"))]);
+    doc.doc_info.para_shapes[1] = ParaShape {
+        attr1: 1 << 19,
+        ..Default::default()
+    };
+    let (mut zip, _) = write_doc(&doc);
+    assert_eq!(
+        part(&mut zip, "word/document.xml")
+            .matches(r#"<w:br w:type="page"/>"#)
+            .count(),
+        1
+    );
 }

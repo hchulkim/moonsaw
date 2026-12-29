@@ -342,7 +342,12 @@ fn shown_levels(def: &Numbering, level: usize) -> Vec<usize> {
 
 /// Word's name for a level's number format, and the last value both programs write alike.
 fn word_format(def: &Numbering, level: usize) -> Option<(&'static str, u32)> {
-    Some(match NumberFormat::from_hwp_format(def.heads[level].number_format) {
+    word_number_format(def.heads[level].number_format)
+}
+
+/// The same for an HWP number format code.
+pub fn word_number_format(code: u8) -> Option<(&'static str, u32)> {
+    Some(match NumberFormat::from_hwp_format(code) {
         NumberFormat::Digit => ("decimal", u16::MAX as u32),
         NumberFormat::CircledDigit => ("decimalEnclosedCircle", 20),
         NumberFormat::RomanUpper => ("upperRoman", 3999),

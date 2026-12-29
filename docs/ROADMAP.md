@@ -5,7 +5,7 @@
 ## v0.1 Converter: HWP/HWPX to DOCX and PDF
 - [x] Text, character and paragraph styles, tables, footnotes, pictures, loss report
 - [x] Bullets and automatic numbering
-- [ ] Headers, footers and page numbers
+- [x] Headers, footers and page numbers
 - [ ] Links, equations
 - [ ] Text boxes and simple drawings in place
 - [ ] PCX and WMF/EMF pictures
