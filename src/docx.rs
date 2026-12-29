@@ -479,6 +479,9 @@ impl Writer<'_> {
                 end += 1;
             }
             let rpr = self.run_props_at(p, i);
+            if chars[i..end].iter().any(|&c| old_hangul(c)) {
+                self.report.lost(OLD_HANGUL);
+            }
             if chars[i..end].iter().any(|&c| needs_font(shown(c))) {
                 self.report.lost("symbol needs its original font");
             }
@@ -826,6 +829,14 @@ impl Writer<'_> {
                 }
                 s.push_str("</w:tabs>");
             }
+            // Bit 7: lines may end inside a Korean word, HWP's usual setting. Word keeps words whole
+            // unless told otherwise, and applies this to the Korean text only.
+            if ps.attr1 >> 7 & 1 == 1 {
+                s.push_str(r#"<w:wordWrap w:val="0"/>"#);
+            }
+            if ps.attr1 >> 5 & 3 != 0 && p.text.contains(|c: char| c.is_ascii_alphabetic()) {
+                self.report.lost("Latin words kept whole at line ends");
+            }
             // HWP percentages are of the font size, Word's are of the font's own line height,
             // which is roughly 1.3 times larger in Korean fonts. Hence the 10 / 13.
             let line = match ps.line_spacing_type {
@@ -1021,6 +1032,13 @@ fn shown(c: char) -> char {
 }
 
 /// Private code points show as boxes without the font they were made for.
+/// Whether `c` belongs to an old Hangul syllable, which only some fonts can put together.
+pub(crate) fn old_hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11FF}' | '\u{A960}'..='\u{A97F}' | '\u{D7B0}'..='\u{D7FF}') || map_pua_old_hangul(c).is_some()
+}
+
+pub(crate) const OLD_HANGUL: &str = "old Hangul comes apart without a font that supports it";
+
 fn needs_font(c: char) -> bool {
     matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..) && map_pua_old_hangul(c).is_none()
 }

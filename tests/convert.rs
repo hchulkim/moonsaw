@@ -352,3 +352,22 @@ fn picture_captions_are_kept() {
     let (mut zip, _) = write(vec![with(Control::Picture(Box::new(pic)))]);
     assert!(part(&mut zip, "word/document.xml").contains("그림 설명"));
 }
+
+#[test]
+fn korean_words_break_where_hwp_breaks_them() {
+    let mut doc = list_document(vec![shaped(1, para("글자 단위")), shaped(2, para("어절 단위"))]);
+    doc.doc_info.para_shapes[1].attr1 = 1 << 7;
+    doc.doc_info.para_shapes[2].attr1 = 0;
+    let (mut zip, _) = write_doc(&doc);
+    let xml = part(&mut zip, "word/document.xml");
+    let paragraphs: Vec<_> = xml.split("<w:p>").skip(1).collect();
+    assert!(paragraphs[0].contains(r#"<w:wordWrap w:val="0"/><w:spacing"#));
+    assert!(!paragraphs[1].contains("wordWrap"));
+}
+
+#[test]
+fn old_hangul_warns_about_fonts() {
+    let (mut zip, report) = write(vec![para("\u{F53A}글")]);
+    assert!(part(&mut zip, "word/document.xml").contains("\u{1112}\u{119E}\u{11AB}글"));
+    assert_eq!(report.count("old Hangul comes apart without a font that supports it"), 1);
+}
