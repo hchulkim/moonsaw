@@ -54,4 +54,18 @@ assert(not vim.bo.modified)
 vim.cmd('normal! G$ax')
 vim.cmd.write()
 same(reopen(file), { '# 제목', '본문 **one**', '\\*\\* 끝x' })
+
+-- Commands typed with the Korean layout. Text and the letter after `f` stay Korean.
+local function keys(typed)
+  vim.api.nvim_feedkeys(vim.keycode(typed), 'xt', false)
+end
+assert(vim.uv.fs_copyfile('tests/fixtures/plain.docx', file))
+same(reopen(file), { '제목', '본문 one', '끝' })
+keys('ggㅓㅐㅓ 줄<Esc>')
+same(lines(), { '제목', '본문 one', 'ㅓ 줄', '끝' })
+keys('0f줄ㅌ')
+same(lines(), { '제목', '본문 one', 'ㅓ ', '끝' })
+keys('ㅇㅇ:ㅈ<CR>')
+assert(not vim.bo.modified)
+same(reopen(file), { '제목', '본문 one', '끝' })
 print('ok\n')

@@ -27,6 +27,10 @@ With the `munseo` program installed, add this repository to your plugin manager,
   `↵` is a line break inside a paragraph.
 - The cells of a table follow it: `⟦1:B2⟧` is column B, row 2 of table 1. Lines below a cell's
   first line belong to that cell too. `⟦end 1⟧` ends the table. Rows and columns cannot be added.
+- Commands work with the Korean two-set keyboard layout on: `ㅓ` acts as `j`, `ㅇㅇ` as `dd`, `:ㅈ`
+  as `:w`. Two limits come from the input method: keys that join into a syllable, such as `dj` (`어`),
+  and most capital letters do not work. This sets Neovim's `langmap`; `vim.g.munseo_korean_keys =
+  false` turns it off.
 - Old `.hwp` files cannot be edited yet.
 
 Without Neovim, `munseo text file.hwpx` prints the lines and `munseo patch file.hwpx < new.txt`

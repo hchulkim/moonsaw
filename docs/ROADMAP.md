@@ -23,7 +23,7 @@
 - [ ] Italic and lists in the view
 - [ ] Keep heading levels when converting between HWP and Word
 - [ ] Old HWP files: open, and save as HWPX
-- [ ] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
+- [x] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
 
 The Markdown is a view, the same for HWP and Word files: each edit is patched back into the
 original file, which keeps everything Markdown cannot express. Tables stay one line for each cell,
