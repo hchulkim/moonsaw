@@ -27,6 +27,32 @@ local function extension(path)
   return vim.fn.fnamemodify(path, ':e'):lower()
 end
 
+-- The keys of the Korean two-set layout, and the Latin letters on them.
+local jamo = 'ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡㅃㅉㄸㄲㅆㅒㅖ'
+local latin = 'qwertyuiopasdfghjklzxcvbnmQWERTOP'
+
+-- Lets commands work while the keyboard types Korean: `ㅓ` acts as `j`, and `:ㅈ` as `:w`.
+-- Typed text, and the letter after `f` or `r`, stay Korean.
+local function korean_keys(buf)
+  if vim.g.munseo_korean_keys == false then
+    return
+  end
+  local set = vim.o.langmap
+  for i = 1, #latin do
+    local key = vim.fn.strcharpart(jamo, i - 1, 1)
+    -- What the user chose for a key stays.
+    if not set:find(key, 1, true) then
+      vim.opt.langmap:append(key .. latin:sub(i, i))
+    end
+  end
+  for key, command in pairs({ ['ㅈ'] = 'w', ['ㅂ'] = 'q', ['ㅈㅂ'] = 'wq', ['ㅌ'] = 'x' }) do
+    vim.keymap.set('ca', key, function()
+      local whole = vim.fn.getcmdtype() == ':' and vim.fn.getcmdline() == key
+      return whole and command or key
+    end, { buffer = buf, expr = true })
+  end
+end
+
 function M.read(buf, path)
   if not vim.uv.fs_stat(path) then
     vim.bo[buf].modifiable = false
@@ -49,6 +75,7 @@ function M.read(buf, path)
   vim.bo[buf].swapfile = false
   vim.bo[buf].filetype = 'munseo'
   open[buf] = { path = path, text = text }
+  korean_keys(buf)
 end
 
 -- Writes `new` into the document `path`, which still has to hold the text `old`.

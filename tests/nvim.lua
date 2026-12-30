@@ -54,4 +54,37 @@ assert(not vim.bo.modified)
 vim.cmd('normal! G$ax')
 vim.cmd.write()
 same(reopen(file), { '# 제목', '본문 **one**', '\\*\\* 끝x' })
+
+-- Commands typed with the Korean layout, into a second Neovim that gets them as from a keyboard.
+-- Keys from `feedkeys` skip some of what typed keys go through.
+assert(vim.uv.fs_copyfile('tests/fixtures/plain.docx', file))
+local child = vim.fn.jobstart({ vim.v.progpath, '--embed', '--headless', '-u', 'NONE' }, { rpc = true })
+local function ask(...)
+  return vim.rpcrequest(child, ...)
+end
+ask('nvim_set_var', 'munseo_command', vim.g.munseo_command)
+ask('nvim_command', 'set runtimepath^=' .. vim.fn.getcwd())
+ask('nvim_command', 'runtime plugin/munseo.lua')
+ask('nvim_command', 'edit ' .. file)
+local function typed(keys, want)
+  ask('nvim_input', keys)
+  local got
+  vim.wait(5000, function()
+    got = ask('nvim_buf_get_lines', 0, 0, -1, false)
+    return vim.deep_equal(got, want) and ask('nvim_get_mode').mode == 'n'
+  end, 20)
+  same(got, want)
+end
+typed('ㅓㅐㅓ 줄<Esc>', { '제목', '본문 one', 'ㅓ 줄', '끝' })
+-- Text and the letter after `f` stay Korean.
+typed('0f줄ㅌ', { '제목', '본문 one', 'ㅓ ', '끝' })
+typed('ㅇㅇ', { '제목', '본문 one', '끝' })
+typed('ㅏㅇㅇ', { '제목', '끝' })
+ask('nvim_input', ':ㅈ<CR>')
+assert(vim.wait(5000, function()
+  return not ask('nvim_get_option_value', 'modified', { buf = 0 })
+end, 20), ask('nvim_exec2', 'messages', { output = true }).output)
+ask('nvim_input', ':ㅂ<CR>')
+assert(vim.fn.jobwait({ child }, 5000)[1] == 0, ':ㅂ did not quit')
+same(reopen(file), { '제목', '끝' })
 print('ok\n')

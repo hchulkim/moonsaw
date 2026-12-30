@@ -6,7 +6,7 @@ jobs:
   ubuntu:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -25,15 +25,22 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - run: ${{ matrix.install }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo test --locked
       - if: startsWith(matrix.image, 'archlinux')
-        run: cargo build --locked && nvim --headless -u NONE -l tests/nvim.lua target/debug/munseo
+        run: |
+          cargo build --locked
+          # The message also becomes a note on the run, which can be read without signing in.
+          nvim --headless -u NONE -l tests/nvim.lua target/debug/munseo > log 2>&1 || {
+            cat log
+            echo "::error title=nvim::$(tr '\n' ' ' < log)"
+            exit 1
+          }
   # The program must stay under 18 MB on Linux. rhwp alone is about 6 MB of code there.
   size:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo build --release --locked
       - run: |
           size=$(stat -c %s target/release/munseo)
