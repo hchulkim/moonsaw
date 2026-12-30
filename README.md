@@ -21,6 +21,8 @@ With the `munseo` program installed, add this repository to your plugin manager,
 - Each paragraph is one line. `:w` changes only the text you edited; everything else in the file
   stays byte for byte as it was. New lines take the formatting of the line above.
 - `:w other.docx` or `:w other.hwpx` saves a copy, converted if needed.
+- `# ` starts a heading, as in Markdown: `##` is the second level, and so on. `**bold**` is bold.
+  Adding or removing these signs changes the formatting. `\*` and `\#` are the signs themselves.
 - Marks such as `⟦picture 1⟧` stand for objects. They have to stay in their line and order.
   `↵` is a line break inside a paragraph.
 - The cells of a table follow it: `⟦1:B2⟧` is column B, row 2 of table 1. Lines below a cell's

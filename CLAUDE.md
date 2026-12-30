@@ -17,7 +17,8 @@ for scope and design decisions before starting a feature.
 - `src/docx/pages.rs` headers, footers, page numbers and the Word sections they need
 - `src/hwpx.rs` DOCX to rhwp model to HWPX; `src/hwpx/word.rs` styles, lists and theme of a Word file;
   `src/hwpx/table.rs` tables
-- `src/edit.rs` text view of HWPX/DOCX and patching edits back; `plugin/`, `lua/` Neovim plugin,
+- `src/edit.rs` text view of HWPX/DOCX and patching edits back; `src/edit/markdown.rs` its
+  Markdown, `src/edit/looks.rs` styles; `plugin/`, `lua/`, `syntax/` Neovim plugin,
   tested by `tests/nvim.lua` (run on Linux in CI)
 - `src/numbering.rs` HWP counters to Word lists (numbering.xml)
 - `src/report.rs` loss report; `tests/convert.rs` in-memory documents

@@ -76,15 +76,15 @@ fn an_unchanged_text_changes_no_byte() {
 
 #[test]
 fn a_change_stays_in_its_run() {
-    assert_eq!(text(&docx(RUNS)).unwrap(), "가나다 & 라\t\n");
+    assert_eq!(text(&docx(RUNS)).unwrap(), "가나**다 & 라**\t\n");
     let bold = "<w:t>다 &amp; 라</w:t>";
     check(
         docx(RUNS),
-        "가나다 < 라\t",
+        "가나**다 < 라**\t",
         bold,
         r#"<w:t xml:space="preserve">다 &lt; 라</w:t>"#,
     );
-    check(docx(RUNS), "가나다 & 라", "<w:tab/>", "");
+    check(docx(RUNS), "가나**다 & 라**", "<w:tab/>", "");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn empty_paragraphs_can_be_filled() {
 fn new_lines_look_like_the_line_above() {
     let file = docx(RUNS);
     let new = r#"</w:p><w:p><w:pPr><w:jc/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">새 줄</w:t></w:r></w:p><w:sectPr/>"#;
-    check(file, "가나다 & 라\t\n새 줄", "</w:p><w:sectPr/>", new);
+    check(file, "가나**다 & 라**\t\n**새 줄**", "</w:p><w:sectPr/>", new);
 
     let first =
         r#"<hp:p id="5" paraPrIDRef="3" styleIDRef="2" pageBreak="1"><hp:run charPrIDRef="4"><hp:t>가</hp:t></hp:run></hp:p>"#;
@@ -255,4 +255,109 @@ fn many_scattered_changes_find_their_lines() {
     lines.remove(3);
     let new = lines.join("\n") + "\n";
     assert_eq!(text(&patch(&file, &new).unwrap()).unwrap(), new);
+}
+
+/// A package with a second part that holds the styles.
+fn styled(name: &str, xml: &str, styles: &str, look: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in [(name, xml), (styles, look), ("other/part.bin", "keep me")] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn styled_docx(body: &str) -> Vec<u8> {
+    let look = r#"<w:styles xmlns:w="w"><w:style w:type="paragraph" w:default="1" w:styleId="N"/>
+        <w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="H2"><w:name w:val="heading 2"/></w:style></w:styles>"#;
+    styled(DOCX, &part(&docx(body), DOCX), "word/styles.xml", look)
+}
+
+fn styled_hwpx(body: &str) -> Vec<u8> {
+    let look = r##"<hh:head xmlns:hh="hh"><hh:charProperties itemCnt="2"><hh:charPr id="0" height="1000"><hh:offset/><hh:underline/></hh:charPr><hh:charPr id="1" height="1600"><hh:offset/><hh:bold/></hh:charPr></hh:charProperties><hh:styles><hh:style id="0" name="바탕글" paraPrIDRef="3" charPrIDRef="0"/><hh:style id="1" name="개요 1" paraPrIDRef="4" charPrIDRef="1"/></hh:styles></hh:head>"##;
+    styled(HWPX, &part(&hwpx(body), HWPX), "Contents/header.xml", look)
+}
+
+#[test]
+fn word_headings_are_styles() {
+    let p = |setting: &str| format!("<w:p>{setting}<w:r><w:t>제목</w:t></w:r></w:p>");
+    let one = r#"<w:pPr><w:pStyle w:val="H1"/><w:jc/></w:pPr>"#;
+    let two = r#"<w:pPr><w:pStyle w:val="H2"/><w:jc/></w:pPr>"#;
+    // The style is bold, so its letters need no sign.
+    assert_eq!(text(&styled_docx(&p(one))).unwrap(), "# 제목\n");
+    check(styled_docx(&p(one)), "## 제목", one, two);
+    check(styled_docx(&p(one)), "제목", one, "<w:pPr><w:jc/></w:pPr>");
+    check(
+        styled_docx(&p("")),
+        "## 제목",
+        "<w:p>",
+        r#"<w:p><w:pPr><w:pStyle w:val="H2"/></w:pPr>"#,
+    );
+    // Without a style for it, the paragraph itself gets the level.
+    check(
+        docx(&p("")),
+        "### 제목",
+        "<w:p>",
+        r#"<w:p><w:pPr><w:outlineLvl w:val="2"/></w:pPr>"#,
+    );
+    check(
+        docx("<w:p/>"),
+        "#",
+        "<w:p/>",
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:p>"#,
+    );
+    // Text after a heading is text.
+    let after = patch(&styled_docx(&p(one)), "# 제목\n본문").unwrap();
+    assert_eq!(text(&after).unwrap(), "# 제목\n본문\n");
+    assert_eq!(part(&after, DOCX).matches("H1").count(), 1);
+}
+
+#[test]
+fn bold_splits_word_runs() {
+    let p = |runs: &str| format!("<w:p>{runs}</w:p>");
+    let red = "<w:r><w:rPr><w:rFonts/><w:color/></w:rPr><w:t>가나다</w:t></w:r>";
+    let whole = "<w:r><w:rPr><w:rFonts/><w:b/><w:color/></w:rPr><w:t>가나다</w:t></w:r>";
+    check(docx(&p(red)), "**가나다**", red, whole);
+    check(docx(&p(whole)), "가나다", whole, red);
+    let split = r#"<w:r><w:rPr><w:rFonts/><w:color/></w:rPr><w:t xml:space="preserve">가</w:t></w:r><w:r><w:rPr><w:rFonts/><w:b/><w:color/></w:rPr><w:t xml:space="preserve">나</w:t></w:r><w:r><w:rPr><w:rFonts/><w:color/></w:rPr><w:t xml:space="preserve">다</w:t></w:r>"#;
+    check(docx(&p(red)), "가**나**다", red, split);
+}
+
+#[test]
+fn hancom_headings_and_bold_use_the_header() {
+    let p = |style, para, char| {
+        format!(
+            r#"<hp:p styleIDRef="{style}" paraPrIDRef="{para}"><hp:run charPrIDRef="{char}"><hp:t>가나</hp:t></hp:run></hp:p>"#
+        )
+    };
+    assert_eq!(text(&styled_hwpx(&p(1, 4, 1))).unwrap(), "# 가나\n");
+    check(styled_hwpx(&p(0, 3, 0)), "# 가나", &p(0, 3, 0), &p(1, 4, 1));
+    check(styled_hwpx(&p(1, 4, 1)), "가나", &p(1, 4, 1), &p(0, 3, 0));
+    assert!(patch(&styled_hwpx(&p(0, 3, 0)), "## 가나").is_err());
+
+    let file = styled_hwpx(&(p(0, 3, 0) + &p(0, 3, 0)));
+    let after = patch(&file, "가**나**\n**가나**").unwrap();
+    assert_eq!(text(&after).unwrap(), "가**나**\n**가나**\n");
+    let header = part(&after, "Contents/header.xml");
+    // Both lines share one new setting, with bold where Hancom expects it.
+    assert!(header.contains(r#"itemCnt="3""#));
+    assert_eq!(
+        header
+            .matches(r#"<hh:charPr id="2" height="1000"><hh:offset/><hh:bold/><hh:underline/></hh:charPr>"#)
+            .count(),
+        1
+    );
+    assert!(part(&after, HWPX).contains(r#"<hp:run charPrIDRef="2"><hp:t>나</hp:t>"#));
+    // Taking bold away again finds the old setting and leaves the header alone.
+    let back = patch(&after, "가나\n가나").unwrap();
+    assert_eq!(part(&back, "Contents/header.xml"), header);
+}
+
+#[test]
+fn signs_in_the_text_are_not_formatting() {
+    let file = docx("<w:p><w:r><w:t># 1</w:t></w:r></w:p><w:p><w:r><w:t>**주의** 2*3</w:t></w:r></w:p>");
+    let view = text(&file).unwrap();
+    assert_eq!(view, "\\# 1\n\\*\\*주의\\*\\* 2*3\n");
+    assert_eq!(patch(&file, &view).unwrap(), file);
 }

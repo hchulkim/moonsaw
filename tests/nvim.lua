@@ -45,4 +45,13 @@ vim.cmd('normal! ggdd')
 vim.cmd('silent! write')
 assert(vim.bo.modified)
 same(reopen(file), { '제목', '본문 one', '끝' })
+
+-- Headings and bold. A sign without a partner is text, and shows as such after saving.
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { '# 제목', '본문 **one**', '** 끝' })
+vim.cmd.write()
+same(lines(), { '# 제목', '본문 **one**', '\\*\\* 끝' })
+assert(not vim.bo.modified)
+vim.cmd('normal! G$ax')
+vim.cmd.write()
+same(reopen(file), { '# 제목', '본문 **one**', '\\*\\* 끝x' })
 print('ok\n')

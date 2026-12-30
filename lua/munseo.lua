@@ -72,7 +72,13 @@ function M.write(buf, path)
     if not done then
       return fail(message)
     end
-    from.text = new
+    -- The program may write the Markdown in another way, so show what is in the file now.
+    from.text = run({ 'text', path }) or new
+    if from.text ~= new then
+      local lines = vim.split(from.text, '\n')
+      table.remove(lines)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    end
     vim.bo[buf].modified = false
     vim.api.nvim_echo({ { ('"%s" saved'):format(vim.fn.fnamemodify(path, ':~:.')) } }, false, {})
     return

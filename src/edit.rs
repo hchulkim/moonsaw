@@ -4,9 +4,14 @@
 //! characters in the original file, so everything the view cannot show stays as it was.
 //! Objects appear as `⟦picture 1⟧`: such a mark can stay in its line, but not move or go.
 //! The text of a table follows its line: `⟦1:B2⟧` starts the cell in column B and row 2 of table
-//! 1, and `⟦end 1⟧` ends the table.
+//! 1, and `⟦end 1⟧` ends the table. Headings and bold show as in Markdown.
+
+mod looks;
+mod markdown;
 
 use crate::Result;
+use looks::{is_on, Looks};
+use markdown::Line;
 use roxmltree::Node;
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
@@ -17,126 +22,209 @@ const BREAK: char = '↵';
 
 /// The text of a file, one line for each paragraph.
 pub fn text(input: &[u8]) -> Result<String> {
-    let mut objects = 0;
-    let mut out = String::new();
-    for (_, xml) in parts(input)?.1 {
-        for block in view(&xml, &mut objects)? {
-            out.push_str(&block.line());
-            out.push('\n');
-        }
-    }
-    Ok(out)
+    let parts = Parts::read(input)?.1;
+    Ok(parts.view()?.iter().map(|(_, b)| b.line().render() + "\n").collect())
+}
+
+/// Whether two texts say the same, however their Markdown is written.
+pub fn same_text(a: &str, b: &str) -> bool {
+    a.lines().map(Line::parse).eq(b.lines().map(Line::parse))
 }
 
 /// The file `input` with its text changed to `new`.
 pub fn patch(input: &[u8], new: &str) -> Result<Vec<u8>> {
-    let (mut zip, parts) = parts(input)?;
-    let new: Vec<&str> = new.lines().collect();
-    let mut objects = 0;
-    let mut blocks = vec![];
-    for (part, (_, xml)) in parts.iter().enumerate() {
-        blocks.extend(view(xml, &mut objects)?.into_iter().map(|b| (part, b)));
+    let (mut zip, mut parts) = Parts::read(input)?;
+    let new: Vec<Line> = new.lines().map(Line::parse).collect();
+    // First the text, then the headings, then bold: each step reads what the one before wrote.
+    let changes = parts.change_text(&new)?;
+    parts.apply(changes);
+    let blocks = parts.view()?;
+    if !blocks.iter().map(|(_, b)| b.plain()).eq(new.iter().map(|l| l.plain.clone())) {
+        return Err(UNREADABLE.into());
     }
-    let old: Vec<String> = blocks.iter().map(|(_, b)| b.line()).collect();
-
-    let mut edits: Vec<Vec<Edit>> = parts.iter().map(|_| vec![]).collect();
-    // The paragraph that new lines follow and take their looks from.
-    let mut last: Option<usize> = None;
-    for step in align(&old, &new) {
-        match step {
-            Step::Pair(o, n) => {
-                let (part, block) = &blocks[o];
-                if old[o] != new[n] {
-                    block.change(new[n], &mut edits[*part])?;
-                }
-                last = Some(o);
-            }
-            Step::Delete(o) => {
-                let (part, block) = &blocks[o];
-                if block.fixed {
-                    let line: String = old[o].chars().take(40).collect();
-                    return Err(format!(
-                        "line {} holds an object or a setting, so it cannot be deleted or moved: {line}",
-                        o + 1
-                    )
-                    .into());
-                }
-                edits[*part].push((block.range.clone(), String::new()));
-                last = Some(o);
-            }
-            Step::Insert(n) => {
-                let near = last.unwrap_or(0);
-                let Some((part, block)) = blocks.get(near) else {
-                    return Err("this document has no paragraph to add text to".into());
-                };
-                let looks = blocks[..=near]
-                    .iter()
-                    .rev()
-                    .chain(&blocks[near..])
-                    .find(|(_, b)| b.empty_copy.is_some());
-                let (_, looks) = looks.ok_or("this document has no paragraph to copy")?;
-                let at = if last.is_some() {
-                    block.below
-                } else {
-                    Some(block.range.start)
-                };
-                let at = at.ok_or("a line cannot be added between a table and its first cell")?;
-                edits[*part].push((at..at, looks.copy(new[n])?));
-            }
+    let mut changes = parts.no_changes();
+    for ((part, block), line) in blocks.iter().zip(&new) {
+        if block.level != line.level {
+            block.change_level(line.level, &parts.looks, &mut changes[*part])?;
+            block.forget_layout(&mut changes[*part]);
         }
     }
-
-    let mut changed = vec![];
-    for ((name, xml), edits) in parts.iter().zip(edits) {
-        if !edits.is_empty() {
-            changed.push((name.as_str(), apply(xml, edits)));
+    parts.apply(changes);
+    let mut looks = parts.read_looks()?;
+    let mut changes = parts.no_changes();
+    for ((part, block), line) in parts.view()?.iter().zip(&new) {
+        if block.change_bold(&line.bold, &mut looks, &mut changes[*part])? {
+            block.forget_layout(&mut changes[*part]);
         }
     }
+    parts.apply(changes);
+    let added = looks.edits();
+    if let Some((_, xml, changed)) = parts.styles.as_mut().filter(|_| !added.is_empty()) {
+        *xml = apply(xml, added);
+        *changed = true;
+    }
+    parts.looks = parts.read_looks()?;
+
+    // Whatever went wrong, a file that reads differently must not replace the original.
+    let blocks = parts.view()?;
+    let same = |((_, block), line): (&(usize, Block), &Line)| {
+        let is = block.line();
+        // Letters of a bold heading style are all bold, so there `**` says nothing.
+        is.level == line.level && is.plain == line.plain && (is.bold == line.bold || block.bold_heading())
+    };
+    if blocks.len() != new.len() || !blocks.iter().zip(&new).all(same) {
+        return Err(UNREADABLE.into());
+    }
+
+    let changed: Vec<_> = parts.texts.iter().chain(&parts.styles).filter(|p| p.2).collect();
     if changed.is_empty() {
         return Ok(input.to_vec());
     }
     let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
     for i in 0..zip.len() {
         let file = zip.by_index_raw(i)?;
-        match changed.iter().find(|(name, _)| *name == file.name()) {
-            Some((name, xml)) => {
-                let options = zip::write::SimpleFileOptions::default().large_file(false);
-                out.start_file(*name, options)?;
+        match changed.iter().find(|(name, _, _)| *name == file.name()) {
+            Some((name, xml, _)) => {
+                out.start_file(name.as_str(), zip::write::SimpleFileOptions::default())?;
                 out.write_all(xml.as_bytes())?;
             }
             None => out.raw_copy_file(file)?,
         }
     }
-    let bytes = out.finish()?.into_inner();
-    // Whatever went wrong, a file that reads differently must not replace the original.
-    if text(&bytes)?.lines().ne(new.iter().copied()) {
-        return Err("the changed file does not read back as the text you wrote, so nothing was saved".into());
+    Ok(out.finish()?.into_inner())
+}
+
+const UNREADABLE: &str = "the changed file does not read back as the text you wrote, so nothing was saved";
+
+/// The name of a part, its XML, and whether that changed.
+type Part = (String, String, bool);
+
+struct Parts {
+    texts: Vec<Part>,
+    /// Where the styles are, if the document has some.
+    styles: Option<Part>,
+    looks: Looks,
+}
+
+impl Parts {
+    fn no_changes(&self) -> Vec<Vec<Edit>> {
+        self.texts.iter().map(|_| vec![]).collect()
     }
-    Ok(bytes)
+
+    fn apply(&mut self, changes: Vec<Vec<Edit>>) {
+        for ((_, xml, changed), edits) in self.texts.iter_mut().zip(changes) {
+            if !edits.is_empty() {
+                *xml = apply(xml, edits);
+                *changed = true;
+            }
+        }
+    }
+
+    /// The lines of all parts, each with the place of its part.
+    fn view(&self) -> Result<Vec<(usize, Block)>> {
+        let mut objects = 0;
+        let mut out = vec![];
+        for (i, (_, xml, _)) in self.texts.iter().enumerate() {
+            out.extend(view(xml, &self.looks, &mut objects)?.into_iter().map(|b| (i, b)));
+        }
+        Ok(out)
+    }
+
+    fn read_looks(&self) -> Result<Looks> {
+        match &self.styles {
+            Some((name, xml, _)) if name.starts_with("word/") => Looks::word(xml),
+            Some((_, xml, _)) => Looks::hwpx(xml),
+            None => Ok(Looks::default()),
+        }
+    }
+
+    /// What changes when only the text becomes that of `new`.
+    fn change_text(&self, new: &[Line]) -> Result<Vec<Vec<Edit>>> {
+        let blocks = self.view()?;
+        let old: Vec<String> = blocks.iter().map(|(_, b)| b.plain()).collect();
+        let plain: Vec<&str> = new.iter().map(|l| &*l.plain).collect();
+        let mut edits = self.no_changes();
+        // The paragraph that new lines follow.
+        let mut last: Option<usize> = None;
+        for step in align(&old, &plain) {
+            match step {
+                Step::Pair(o, n) => {
+                    let (part, block) = &blocks[o];
+                    if old[o] != plain[n] {
+                        block.change(plain[n], &mut edits[*part])?;
+                        block.forget_layout(&mut edits[*part]);
+                    }
+                    last = Some(o);
+                }
+                Step::Delete(o) => {
+                    let (part, block) = &blocks[o];
+                    if block.fixed {
+                        let line: String = old[o].chars().take(40).collect();
+                        return Err(format!(
+                            "line {} holds an object or a setting, so it cannot be deleted or moved: {line}",
+                            o + 1
+                        )
+                        .into());
+                    }
+                    edits[*part].push((block.range.clone(), String::new()));
+                    last = Some(o);
+                }
+                Step::Insert(n) => {
+                    let near = last.unwrap_or(0);
+                    let Some((part, block)) = blocks.get(near) else {
+                        return Err("this document has no paragraph to add text to".into());
+                    };
+                    // New lines look like the closest line of their kind, text or heading.
+                    let close = || blocks[..=near].iter().rev().chain(&blocks[near..]).map(|(_, b)| b);
+                    let looks = close()
+                        .find(|b| b.empty_copy.is_some() && b.level == new[n].level)
+                        .or_else(|| close().find(|b| b.empty_copy.is_some()))
+                        .ok_or("this document has no paragraph to copy")?;
+                    let at = if last.is_some() {
+                        block.below
+                    } else {
+                        Some(block.range.start)
+                    };
+                    let at = at.ok_or("a line cannot be added between a table and its first cell")?;
+                    edits[*part].push((at..at, looks.copy(plain[n])?));
+                }
+            }
+        }
+        Ok(edits)
+    }
 }
 
 type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 
-/// The archive and its parts that hold the text: name and XML.
-fn parts(input: &[u8]) -> Result<(Zip<'_>, Vec<(String, String)>)> {
-    let mut zip =
-        zip::ZipArchive::new(Cursor::new(input)).map_err(|_| "only .hwpx and .docx files can be edited; this is neither")?;
-    let section = |n: &str| n.strip_prefix("Contents/section")?.strip_suffix(".xml")?.parse::<u32>().ok();
-    let mut names: Vec<String> = zip.file_names().filter(|n| section(n).is_some()).map(String::from).collect();
-    names.sort_by_key(|n| section(n));
-    if names.is_empty() {
-        names.push("word/document.xml".into());
+impl Parts {
+    /// The archive and its parts that matter for editing.
+    fn read(input: &[u8]) -> Result<(Zip<'_>, Self)> {
+        const OTHER: &str = "only .hwpx and .docx files can be edited; this is neither";
+        let mut zip = zip::ZipArchive::new(Cursor::new(input)).map_err(|_| OTHER)?;
+        let section = |n: &str| n.strip_prefix("Contents/section")?.strip_suffix(".xml")?.parse::<u32>().ok();
+        let mut names: Vec<String> = zip.file_names().filter(|n| section(n).is_some()).map(String::from).collect();
+        names.sort_by_key(|n| section(n));
+        let mut styles = "Contents/header.xml";
+        if names.is_empty() {
+            names.push("word/document.xml".into());
+            styles = "word/styles.xml";
+        }
+        let mut read = |name: &str| -> Result<Part> {
+            let mut xml = String::new();
+            let mut file = zip.by_name(name).map_err(|_| OTHER)?;
+            file.read_to_string(&mut xml).map_err(|e| format!("{name}: {e}"))?;
+            Ok((name.into(), xml, false))
+        };
+        let texts = names.iter().map(|n| read(n)).collect::<Result<_>>()?;
+        let styles = read(styles).ok();
+        let mut parts = Self {
+            texts,
+            styles,
+            looks: Looks::default(),
+        };
+        parts.looks = parts.read_looks()?;
+        Ok((zip, parts))
     }
-    let mut parts = vec![];
-    for name in names {
-        let mut xml = String::new();
-        zip.by_name(&name)
-            .map_err(|_| "only .hwpx and .docx files can be edited; this is neither")?
-            .read_to_string(&mut xml)
-            .map_err(|e| format!("{name}: {e}"))?;
-        parts.push((name, xml));
-    }
-    Ok((zip, parts))
 }
 
 type Edit = (Range<usize>, String);
@@ -169,11 +257,41 @@ struct Block {
     /// once the text changes.
     layout: Vec<Range<usize>>,
     dialect: Dialect,
+    /// 0 for text, 1 for the highest heading.
+    level: u8,
+    /// Whether the style of the paragraph is bold.
+    bold_style: bool,
+    setting: Setting,
+    runs: Vec<Run>,
+}
+
+/// Where a paragraph says what style it has.
+enum Setting {
+    None,
+    /// The place of the paragraph settings, what stands around new ones, and the settings without
+    /// a heading: the style, what comes before the outline level, and what comes after it.
+    Word(Range<usize>, [&'static str; 2], [String; 3]),
+    /// The places of the numbers for style and paragraph settings.
+    Hwpx(Range<usize>, Range<usize>),
+}
+
+/// A stretch of text with the same formatting.
+struct Run {
+    /// Where its formatting is: the settings in Word, their number in HWPX.
+    place: Range<usize>,
+    looks: String,
+    /// The Word settings with bold switched.
+    switched: String,
+    bold: bool,
+    pieces: usize,
 }
 
 /// A character of the view, or the mark of an object.
 struct Atom {
     shown: String,
+    bold: bool,
+    /// The place of its run in the paragraph.
+    run: usize,
     range: Range<usize>,
     place: Place,
 }
@@ -235,8 +353,135 @@ impl Dialect {
 }
 
 impl Block {
-    fn line(&self) -> String {
+    /// Adds a piece of text to the last run.
+    fn add(&mut self, shown: String, range: Range<usize>, place: Place) {
+        let inside = !matches!(place, Place::Alone) || self.dialect == Dialect::Hwpx;
+        let run = self.runs.len().wrapping_sub(1);
+        let mut bold = false;
+        if let Some(run) = self.runs.last_mut().filter(|_| inside) {
+            run.pieces += 1;
+            bold = run.bold;
+        }
+        self.atoms.push(Atom {
+            shown,
+            bold,
+            run,
+            range,
+            place,
+        });
+    }
+
+    fn plain(&self) -> String {
         self.atoms.iter().map(|a| &*a.shown).collect()
+    }
+
+    fn line(&self) -> Line {
+        let plain = self.plain();
+        let mut bold: Vec<bool> = self.atoms.iter().map(|a| a.bold && !self.bold_heading()).collect();
+        markdown::normalize(&plain, &mut bold);
+        Line {
+            level: self.level,
+            plain,
+            bold,
+        }
+    }
+
+    fn bold_heading(&self) -> bool {
+        self.level > 0 && self.bold_style
+    }
+
+    fn forget_layout(&self, edits: &mut Vec<Edit>) {
+        for range in &self.layout {
+            // Several cells share the paragraph around their table.
+            let edit = (range.clone(), String::new());
+            if !edits.contains(&edit) {
+                edits.push(edit);
+            }
+        }
+    }
+
+    /// Makes the paragraph a heading of `level`, or text for 0.
+    fn change_level(&self, level: u8, looks: &Looks, edits: &mut Vec<Edit>) -> Result<()> {
+        let style = looks.heading(level);
+        match &self.setting {
+            Setting::None => return Err("this line cannot become a heading".into()),
+            Setting::Word(range, [open, close], [old, before, after]) => {
+                if level > 9 {
+                    return Err("Word has only nine levels of headings".into());
+                }
+                let (style, outline) = match style {
+                    Some(style) => (format!(r#"<w:pStyle w:val="{}"/>"#, escape_attr(style)), String::new()),
+                    None if level > 0 => (old.clone(), format!(r#"<w:outlineLvl w:val="{}"/>"#, level - 1)),
+                    None => (old.clone(), String::new()),
+                };
+                let new = format!("{open}<w:pPr>{style}{before}{outline}{after}</w:pPr>{close}");
+                edits.push((range.clone(), new));
+            }
+            Setting::Hwpx(style_at, para_at) => {
+                let id = if level == 0 { Some(&*looks.normal) } else { style };
+                let id = id.ok_or_else(|| format!("this document has no style for headings of level {level}"))?;
+                let style = looks.styles.get(id).ok_or("this document has no styles")?;
+                edits.push((style_at.clone(), id.into()));
+                edits.push((para_at.clone(), style.para.clone()));
+                // As in Hancom, the letters take the looks of the style. Where they differ among
+                // each other, somebody chose that, so it stays.
+                let mut written = self.runs.iter().filter(|r| r.pieces > 0).map(|r| &r.looks);
+                let first = written.next();
+                if written.all(|l| Some(l) == first) {
+                    let runs = self.runs.iter().filter(|r| first.is_none() || r.pieces > 0);
+                    edits.extend(runs.map(|r| (r.place.clone(), style.char.clone())));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes exactly the letters bold for which `wanted` is true. Returns whether that is a change.
+    fn change_bold(&self, wanted: &[bool], looks: &mut Looks, edits: &mut Vec<Edit>) -> Result<bool> {
+        let shown = self.line().bold;
+        if self.bold_heading() || shown == wanted {
+            return Ok(false);
+        }
+        // Spaces and objects look the same either way, so they go along with their neighbours.
+        let weight = |i: usize| markdown::has_weight(&self.atoms[i].shown);
+        let differs = |i: usize| weight(i) && self.atoms[i].bold != wanted[i];
+        let mut i = 0;
+        while i < self.atoms.len() {
+            if !differs(i) {
+                i += 1;
+                continue;
+            }
+            let (start, run) = (i, self.atoms[i].run);
+            let mut end = i;
+            while i < self.atoms.len() && self.atoms[i].run == run && (differs(i) || !weight(i)) {
+                if weight(i) {
+                    end = i;
+                }
+                i += 1;
+            }
+            let whole = (0..self.atoms.len()).all(|k| self.atoms[k].run != run || !weight(k) || (start..=end).contains(&k));
+            let (first, last, run) = (&self.atoms[start], &self.atoms[end], &self.runs[run]);
+            let switched = match self.dialect {
+                Dialect::Word => run.switched.clone(),
+                Dialect::Hwpx => looks.switch(&run.looks)?,
+            };
+            if whole {
+                edits.push((run.place.clone(), switched));
+                continue;
+            }
+            // Part of a run gets a run of its own.
+            let turn = |atom: &Atom, looks: &str| match (self.dialect, atom.place) {
+                (Dialect::Word, Place::Text(_)) => {
+                    format!(r#"</w:t></w:r><w:r>{looks}<w:t xml:space="preserve">"#)
+                }
+                (Dialect::Word, _) => format!("</w:r><w:r>{looks}"),
+                _ => format!(r#"</hp:t></hp:run><hp:run charPrIDRef="{looks}"><hp:t>"#),
+            };
+            edits.push((first.range.start..first.range.start, turn(first, &switched)));
+            edits.push((last.range.end..last.range.end, turn(last, &run.looks)));
+            keep_spaces(first, edits);
+        }
+        Ok(true)
     }
 
     fn copy(&self, text: &str) -> Result<String> {
@@ -256,13 +501,6 @@ impl Block {
             start = i + 1;
         }
         self.change_between(start..self.atoms.len(), rest, edits)?;
-        for range in &self.layout {
-            // Several cells share the paragraph around their table.
-            let edit = (range.clone(), String::new());
-            if !edits.contains(&edit) {
-                edits.push(edit);
-            }
-        }
         Ok(())
     }
 
@@ -341,7 +579,7 @@ fn is(n: Node, name: &str) -> bool {
 }
 
 /// The lines of one part.
-fn view(xml: &str, objects: &mut usize) -> Result<Vec<Block>> {
+fn view(xml: &str, looks: &Looks, objects: &mut usize) -> Result<Vec<Block>> {
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
     // Text is added with the usual prefixes, so they have to mean the usual things.
@@ -349,6 +587,7 @@ fn view(xml: &str, objects: &mut usize) -> Result<Vec<Block>> {
     let mut out = vec![];
     let mut reader = View {
         xml,
+        looks,
         objects,
         dialect: Dialect::Hwpx,
     };
@@ -368,6 +607,7 @@ fn view(xml: &str, objects: &mut usize) -> Result<Vec<Block>> {
 
 struct View<'x> {
     xml: &'x str,
+    looks: &'x Looks,
     objects: &'x mut usize,
     dialect: Dialect,
 }
@@ -383,29 +623,26 @@ impl View<'_> {
             hole: None,
             layout: vec![],
             dialect: self.dialect,
+            level: 0,
+            bold_style: false,
+            setting: Setting::None,
+            runs: vec![],
         }
     }
 
     fn mark(&mut self, block: &mut Block, n: Node, name: &str) {
         *self.objects += 1;
         block.fixed = true;
-        block.atoms.push(Atom {
-            shown: format!("⟦{name} {}⟧", self.objects),
-            range: n.range(),
-            place: if n.parent().is_some_and(|p| is(p, "r") || is(p, "run")) {
-                Place::Mark
-            } else {
-                Place::Alone
-            },
-        });
+        let place = if n.parent().is_some_and(|p| is(p, "r") || is(p, "run")) {
+            Place::Mark
+        } else {
+            Place::Alone
+        };
+        block.add(format!("⟦{name} {}⟧", self.objects), n.range(), place);
     }
 
     fn char(&self, block: &mut Block, n: Node, c: char, place: Place) {
-        block.atoms.push(Atom {
-            shown: c.into(),
-            range: n.range(),
-            place,
-        });
+        block.add(c.into(), n.range(), place);
     }
 
     /// The characters of a text node, each with its place in the file.
@@ -448,11 +685,7 @@ impl View<'_> {
                 }
                 c => (c.to_string(), Place::Text(tag)),
             };
-            block.atoms.push(Atom {
-                shown,
-                range: range.start + at..range.start + at + len,
-                place,
-            });
+            block.add(shown, range.start + at..range.start + at + len, place);
             at += len;
         }
     }
@@ -474,6 +707,15 @@ impl View<'_> {
                 continue;
             }
             looks = n.attribute("charPrIDRef").or(looks);
+            if let Some(char) = n.attribute_node("charPrIDRef") {
+                block.runs.push(Run {
+                    place: char.range_value(),
+                    looks: char.value().into(),
+                    switched: String::new(),
+                    bold: self.looks.is_bold(char.value()),
+                    pieces: 0,
+                });
+            }
             for c in n.children().filter(Node::is_element) {
                 match c.tag_name().name() {
                     "t" => self.hwpx_text(&mut block, c),
@@ -499,6 +741,13 @@ impl View<'_> {
                     (end..end, String::new(), String::new())
                 }
             });
+        }
+        if let (Some(style), Some(para)) = (p.attribute_node("styleIDRef"), p.attribute_node("paraPrIDRef")) {
+            block.setting = Setting::Hwpx(style.range_value(), para.range_value());
+            if let Some(style) = self.looks.styles.get(style.value()) {
+                block.level = style.level;
+                block.bold_style = style.bold == Some(true);
+            }
         }
         let attr = |name: &str| escape_attr(p.attribute(name).unwrap_or("0"));
         block.empty_copy = Some((
@@ -550,6 +799,8 @@ impl View<'_> {
                 shown: format!("⟦{table}:{name}⟧"),
                 range: at..at,
                 place: Place::Label,
+                bold: false,
+                run: usize::MAX,
             };
             first.atoms.insert(0, label);
         }
@@ -561,11 +812,7 @@ impl View<'_> {
         block.below = below;
         block.empty_copy = looks;
         block.fixed = true;
-        block.atoms.push(Atom {
-            shown: format!("⟦end {number}⟧"),
-            range: table.range(),
-            place: Place::Alone,
-        });
+        block.add(format!("⟦end {number}⟧"), table.range(), Place::Alone);
         block
     }
 
@@ -631,7 +878,7 @@ impl View<'_> {
                 self.word_blocks(cell, out);
                 // Word wants a paragraph after a table that ends a cell.
                 if let [.., before, last] = &mut out[start..] {
-                    last.fixed |= before.line().starts_with("⟦end ");
+                    last.fixed |= before.plain().starts_with("⟦end ");
                 }
                 // The lower cells of a merged one are empty and do not show.
                 let lower = setting(cell, "tcPr", "vMerge").is_some_and(|v| v != "restart");
@@ -666,6 +913,7 @@ impl View<'_> {
                 rpr = apply(&self.xml[mark.range()], gone.collect());
             }
         }
+        self.word_setting(&mut block, p, looks);
         let mut last = None;
         self.word_inline(&mut block, p, &mut last);
         let run = last.unwrap_or(rpr.clone());
@@ -679,6 +927,83 @@ impl View<'_> {
             }
         });
         block
+    }
+
+    /// Finds the style of a paragraph and what its settings are without a heading.
+    fn word_setting(&self, block: &mut Block, p: Node, ppr: Option<Node>) {
+        let find = |name: &str| ppr.and_then(|n| n.children().find(|c| is(*c, name)).map(|c| c.id()));
+        let find = |name: &str| find(name).and_then(|id| p.document().get_node(id));
+        let value = |n: Node| n.attributes().find(|a| a.name() == "val").map(|a| a.value().to_string());
+        let id = find("pStyle").and_then(value).unwrap_or(self.looks.normal.clone());
+        let style = self.looks.styles.get(&id).cloned().unwrap_or_default();
+        let outline = find("outlineLvl").and_then(value).and_then(|v| v.parse::<u8>().ok());
+        block.level = match outline {
+            Some(o) if o < 9 => o + 1,
+            Some(_) => 0,
+            None => style.level,
+        };
+        block.bold_style = style.bold == Some(true);
+
+        let mut settings = [String::new(), String::new(), String::new()];
+        for n in ppr.iter().flat_map(|n| n.children()).filter(Node::is_element) {
+            let place = match n.tag_name().name() {
+                "outlineLvl" => continue,
+                "pStyle" if style.level > 0 => continue,
+                "pStyle" => 0,
+                "divId" | "cnfStyle" | "rPr" | "sectPr" | "pPrChange" => 2,
+                _ => 1,
+            };
+            settings[place].push_str(&self.xml[n.range()]);
+        }
+        let range = p.range();
+        let (range, around) = match (ppr, p.first_child()) {
+            (Some(ppr), _) => (ppr.range(), ["", ""]),
+            (None, Some(first)) => (first.range().start..first.range().start, ["", ""]),
+            (None, None) if self.xml[range.clone()].ends_with("/>") => (range.end - 2..range.end, [">", "</w:p>"]),
+            (None, None) => {
+                let end = range.start + self.xml[range.clone()].rfind("</").unwrap_or(0);
+                (end..end, ["", ""])
+            }
+        };
+        block.setting = Setting::Word(range, around, settings);
+    }
+
+    /// The formatting of a run: whether it is bold, and its settings with that switched.
+    fn word_looks(&self, block: &Block, r: Node, rpr: Option<Node>) -> Run {
+        let value = |n: Node| {
+            n.attributes()
+                .find(|a| a.name() == "val")
+                .map_or("", |a| a.value())
+                .to_string()
+        };
+        let find = |name: &str| rpr.and_then(|n| n.children().find(|c| is(*c, name)).map(value));
+        let style = find("rStyle").and_then(|id| self.looks.styles.get(&id)?.bold);
+        let base = style.unwrap_or(block.bold_style);
+        let bold = find("b").map_or(base, |b| is_on(&b));
+        // The order of the settings matters to Word: bold comes after the style and the fonts.
+        let (mut before, mut after) = (String::new(), String::new());
+        for n in rpr
+            .iter()
+            .flat_map(|n| n.children())
+            .filter(|n| n.is_element() && !is(*n, "b"))
+        {
+            let early = is(n, "rStyle") || is(n, "rFonts");
+            let to = if early { &mut before } else { &mut after };
+            to.push_str(&self.xml[n.range()]);
+        }
+        let sign = match (!bold, base) {
+            (on, base) if on == base => "",
+            (true, _) => "<w:b/>",
+            (false, _) => r#"<w:b w:val="0"/>"#,
+        };
+        let start = r.first_child().map_or(r.range().start, |c| c.range().start);
+        Run {
+            place: rpr.map_or(start..start, |n| n.range()),
+            looks: rpr.map_or(String::new(), |n| self.xml[n.range()].to_string()),
+            switched: format!("<w:rPr>{before}{sign}{after}</w:rPr>"),
+            bold,
+            pieces: 0,
+        }
     }
 
     /// `last` becomes the formatting of the last run.
@@ -705,6 +1030,8 @@ impl View<'_> {
     fn word_run(&mut self, block: &mut Block, r: Node, last: &mut Option<String>) {
         let rpr = r.children().find(|n| is(*n, "rPr"));
         *last = Some(rpr.map_or(String::new(), |n| self.xml[n.range()].to_string()));
+        let run = self.word_looks(block, r, rpr);
+        block.runs.push(run);
         for n in r.children().filter(Node::is_element) {
             match n.tag_name().name() {
                 "t" => {

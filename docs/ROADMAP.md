@@ -19,13 +19,15 @@
 - [x] Text in table cells
 - [ ] Add and delete table rows; move lines with objects
 - [x] `:w other.docx` converts
-- [ ] Markdown marks for headings, bold and tables in the view
+- [x] Markdown signs for headings and bold in the view
+- [ ] Italic and lists in the view
+- [ ] Keep heading levels when converting between HWP and Word
 - [ ] Old HWP files: open, and save as HWPX
 - [ ] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
 
-Idea to settle first: show the document as Markdown, or a similar plain-text format, so that HWP
-and Word files are edited the same way. The Markdown would be a view: each edit is patched back
-into the original file, which keeps everything Markdown cannot express.
+The Markdown is a view, the same for HWP and Word files: each edit is patched back into the
+original file, which keeps everything Markdown cannot express. Tables stay one line for each cell,
+because Markdown tables have no merged cells.
 
 ## v0.3 TeX and Markdown, through Pandoc
 

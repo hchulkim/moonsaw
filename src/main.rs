@@ -88,7 +88,7 @@ fn patch(file: &str, old: Option<&str>) -> munseo::Result<ExitCode> {
     let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     if let Some(old) = old {
         let old = fs::read_to_string(old).map_err(|e| format!("{old}: {e}"))?;
-        if edit::text(&bytes)?.lines().ne(old.lines()) {
+        if !edit::same_text(&edit::text(&bytes)?, &old) {
             return Err(format!("{file} was changed by another program, so nothing was saved").into());
         }
     }
