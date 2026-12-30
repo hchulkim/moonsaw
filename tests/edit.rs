@@ -335,6 +335,16 @@ fn hancom_headings_and_bold_use_the_header() {
     check(styled_hwpx(&p(0, 3, 0)), "# 가나", &p(0, 3, 0), &p(1, 4, 1));
     check(styled_hwpx(&p(1, 4, 1)), "가나", &p(1, 4, 1), &p(0, 3, 0));
     assert!(patch(&styled_hwpx(&p(0, 3, 0)), "## 가나").is_err());
+    // Letters that are larger than those of the heading style keep their size.
+    let large = |style, para| p(style, para, 2);
+    let large_file = |xml: &str| {
+        let extra = r#"<hh:charPr id="2" height="2000"><hh:offset/><hh:bold/></hh:charPr></hh:charProperties>"#;
+        let file = styled_hwpx(xml);
+        let look = part(&file, "Contents/header.xml").replace("</hh:charProperties>", extra);
+        styled(HWPX, &part(&file, HWPX), "Contents/header.xml", &look)
+    };
+    check(large_file(&large(0, 3)), "# 가나", &large(0, 3), &large(1, 4));
+    check(large_file(&large(1, 4)), "**가나**", &large(1, 4), &large(0, 3));
 
     let file = styled_hwpx(&(p(0, 3, 0) + &p(0, 3, 0)));
     let after = patch(&file, "가**나**\n**가나**").unwrap();

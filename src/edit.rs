@@ -261,6 +261,8 @@ struct Block {
     level: u8,
     /// Whether the style of the paragraph is bold.
     bold_style: bool,
+    /// HWPX: the letters of that style.
+    style_letters: String,
     setting: Setting,
     runs: Vec<Run>,
 }
@@ -423,14 +425,13 @@ impl Block {
                 let style = looks.styles.get(id).ok_or("this document has no styles")?;
                 edits.push((style_at.clone(), id.into()));
                 edits.push((para_at.clone(), style.para.clone()));
-                // As in Hancom, the letters take the looks of the style. Where they differ among
-                // each other, somebody chose that, so it stays.
-                let mut written = self.runs.iter().filter(|r| r.pieces > 0).map(|r| &r.looks);
-                let first = written.next();
-                if written.all(|l| Some(l) == first) {
-                    let runs = self.runs.iter().filter(|r| first.is_none() || r.pieces > 0);
-                    edits.extend(runs.map(|r| (r.place.clone(), style.char.clone())));
-                }
+                // Letters that look like the old style get the looks of the new one. Others were
+                // chosen by somebody. They only change where a heading makes them larger, as the
+                // heading styles of many documents are smaller than the text.
+                let of_old = |run: &Run| self.level > 0 && run.looks == self.style_letters;
+                let larger = |run: &Run| level > 0 && looks.height(&style.char) > looks.height(&run.looks);
+                let runs = self.runs.iter().filter(|r| of_old(r) || larger(r));
+                edits.extend(runs.map(|r| (r.place.clone(), style.char.clone())));
             }
         }
         Ok(())
@@ -625,6 +626,7 @@ impl View<'_> {
             dialect: self.dialect,
             level: 0,
             bold_style: false,
+            style_letters: String::new(),
             setting: Setting::None,
             runs: vec![],
         }
@@ -746,6 +748,7 @@ impl View<'_> {
             block.setting = Setting::Hwpx(style.range_value(), para.range_value());
             if let Some(style) = self.looks.styles.get(style.value()) {
                 block.level = style.level;
+                block.style_letters = style.char.clone();
                 block.bold_style = style.bold == Some(true);
             }
         }

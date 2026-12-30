@@ -23,6 +23,8 @@ pub struct Looks {
     headings: HashMap<u8, String>,
     /// HWPX character settings: whether they are bold, and their XML without the number.
     chars: HashMap<String, (bool, String)>,
+    /// The size of the letters with these settings.
+    heights: HashMap<String, u32>,
     /// The same settings with bold switched.
     switched: HashMap<String, String>,
     last: u32,
@@ -130,6 +132,8 @@ impl Looks {
             out.end = n.range().end;
             out.counter = n.parent().and_then(|p| p.attribute_node("itemCnt")).map(|a| a.range_value());
             out.switched.insert(id.value().into(), other);
+            let height = attr(n, "height").and_then(|h| h.parse().ok());
+            out.heights.insert(id.value().into(), height.unwrap_or(1000));
             out.chars.insert(id.value().into(), (bold.is_some(), raw));
         }
         for n in doc.descendants().filter(|n| is(*n, "style")) {
@@ -154,6 +158,10 @@ impl Looks {
 
     pub fn heading(&self, level: u8) -> Option<&str> {
         self.headings.get(&level).map(|s| &**s)
+    }
+
+    pub fn height(&self, char: &str) -> u32 {
+        self.heights.get(char).copied().unwrap_or(0)
     }
 
     pub fn is_bold(&self, char: &str) -> bool {
