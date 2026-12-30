@@ -150,10 +150,21 @@ function M.write(buf, path)
       vim.api.nvim_echo({ { text, 'WarningMsg' } }, true, {})
     end
   end
-  -- From an old file, go on in the new one: the next `:w` can save there.
-  if old and extension(path) == 'hwpx' and pcall(vim.api.nvim_buf_set_name, buf, path) then
-    open[buf] = { path = path, text = run({ 'text', path }) or new }
+  -- From an old file, go on in the new one: the next `:w` can save there. It opens after this
+  -- write has ended, because a buffer must not change under it.
+  if old and extension(path) == 'hwpx' then
     vim.bo[buf].modified = false
+    vim.schedule(function()
+      if vim.api.nvim_get_current_buf() ~= buf then
+        return
+      end
+      local cursor = vim.api.nvim_win_get_cursor(0)
+      vim.cmd.edit(vim.fn.fnameescape(path))
+      if vim.api.nvim_get_current_buf() ~= buf then
+        pcall(vim.api.nvim_win_set_cursor, 0, cursor)
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
+    end)
   end
 end
 
