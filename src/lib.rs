@@ -4,6 +4,7 @@
 //! to other formats and, above all, the report of what that mapping lost.
 
 pub mod docx;
+pub mod edit;
 pub mod hwpx;
 pub mod numbering;
 pub mod pdf;

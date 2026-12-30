@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - image: archlinux:latest
-            install: pacman -Syu --noconfirm --needed base-devel rust
+            install: pacman -Syu --noconfirm --needed base-devel rust neovim
           - image: fedora:latest
             install: dnf install -y gcc rust cargo
     container: ${{ matrix.image }}
@@ -27,6 +27,8 @@ jobs:
       - run: ${{ matrix.install }}
       - uses: actions/checkout@v4
       - run: cargo test --locked
+      - if: startsWith(matrix.image, 'archlinux')
+        run: cargo build --locked && nvim --headless -u NONE -l tests/nvim.lua target/debug/munseo
   # The program must stay under 18 MB on Linux. rhwp alone is about 6 MB of code there.
   size:
     runs-on: ubuntu-latest

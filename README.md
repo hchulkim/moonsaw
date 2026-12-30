@@ -1,7 +1,7 @@
 # munseo (문서)
 
 Open Korean HWP/HWPX documents and save them as DOCX or PDF, and turn Word documents into HWPX. No Hancom Office needed.
-Vim-style editing across formats is the goal; **only the converter exists so far.**
+Vim-style editing across formats is the goal. A first version edits paragraph text in Neovim.
 
 ```sh
 cargo install --path .
@@ -12,6 +12,21 @@ munseo convert report.docx report.hwpx
 
 It prints a warning for everything the conversion dropped or simplified.
 `--strict` writes nothing if anything would be lost. `--force` replaces an existing file.
+
+## Editing in Neovim
+
+With the `munseo` program installed, add this repository to your plugin manager, for example
+`{ "hchulkim/moonsaw" }` in lazy.nvim, with `lazy = false`. Then open a file: `nvim report.hwpx`
+
+- Each paragraph is one line. `:w` changes only the text you edited; everything else in the file
+  stays byte for byte as it was. New lines take the formatting of the line above.
+- `:w other.docx` or `:w other.hwpx` saves a copy, converted if needed.
+- Marks such as `⟦table 1⟧` stand for objects. They have to stay in their line and order.
+  Text inside tables cannot be edited yet. `↵` is a line break inside a paragraph.
+- Old `.hwp` files cannot be edited yet.
+
+Without Neovim, `munseo text file.hwpx` prints the lines and `munseo patch file.hwpx < new.txt`
+puts them back.
 
 ## Status
 

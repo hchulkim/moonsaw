@@ -14,9 +14,12 @@
 - [ ] A test set of public forms, comparing rendered pages with the original
 
 ## v0.2 Neovim editing for HWPX and DOCX
-- [ ] Show a document as a text buffer; `:w` writes back to the original file
-- [ ] Paragraph text first, then table cells
-- [ ] `:w other.docx` converts
+- [x] Show a document as a text buffer; `:w` writes back to the original file
+- [x] Paragraph text
+- [ ] Table cells
+- [x] `:w other.docx` converts
+- [ ] Markdown marks for headings, bold and tables in the view
+- [ ] Old HWP files: open, and save as HWPX
 - [ ] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
 
 Idea to settle first: show the document as Markdown, or a similar plain-text format, so that HWP

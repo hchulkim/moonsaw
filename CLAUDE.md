@@ -1,6 +1,6 @@
 # munseo
 
-HWP/HWPX to DOCX and PDF converter in Rust; Neovim editing comes later. Read docs/ROADMAP.md
+HWP/HWPX to DOCX and PDF converter in Rust, with text editing in Neovim. Read docs/ROADMAP.md
 for scope and design decisions before starting a feature.
 
 ## Commands
@@ -17,6 +17,8 @@ for scope and design decisions before starting a feature.
 - `src/docx/pages.rs` headers, footers, page numbers and the Word sections they need
 - `src/hwpx.rs` DOCX to rhwp model to HWPX; `src/hwpx/word.rs` styles, lists and theme of a Word file;
   `src/hwpx/table.rs` tables
+- `src/edit.rs` text view of HWPX/DOCX and patching edits back; `plugin/`, `lua/` Neovim plugin,
+  tested by `tests/nvim.lua` (run on Linux in CI)
 - `src/numbering.rs` HWP counters to Word lists (numbering.xml)
 - `src/report.rs` loss report; `tests/convert.rs` in-memory documents
 
@@ -25,6 +27,7 @@ for scope and design decisions before starting a feature.
 - WordprocessingML child order matters: Word can reject files LibreOffice opens.
 - `rhwp` is pinned exactly; its model changes between releases. Upgrade on purpose, then retest.
 - Do not clone the rhwp git repo (about 12 GB). Read the crate source in `~/.cargo/registry/src`.
+- Editing changes the original XML in place; it never rebuilds a file from a model.
 - `usvg` must stay the version rhwp uses. Speed work must leave the PDF bytes unchanged.
 - Never commit real documents without checking for personal data; .gitignore blocks them.
 
