@@ -33,4 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked
-      - run: ls -l target/release/munseo && test "$(stat -c %s target/release/munseo)" -lt 18000000
+      - run: |
+          size=$(stat -c %s target/release/munseo)
+          echo "::notice title=size::$size bytes"
+          test "$size" -lt 18000000
