@@ -94,6 +94,11 @@ function M.write(buf, path)
   end
   local new = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n') .. '\n'
 
+  local old = extension(from.path) == 'hwp'
+  if path == from.path and old then
+    local name = vim.fn.fnamemodify(path, ':t:r')
+    return fail(('old .hwp files cannot be changed. Save as HWPX with `:w %s.hwpx`'):format(name))
+  end
   if path == from.path then
     local done, message = patch(path, from.text, new)
     if not done then
@@ -115,13 +120,22 @@ function M.write(buf, path)
   if vim.uv.fs_stat(path) and vim.v.cmdbang == 0 then
     return fail(path .. ' exists (add ! to replace it)')
   end
-  local copy = vim.fn.tempname() .. '.' .. extension(from.path)
-  local copied, message = vim.uv.fs_copyfile(from.path, copy)
-  local done = copied
+  if old and extension(path) == 'hwp' then
+    return fail('old .hwp files cannot be written, only .hwpx and .docx')
+  end
+  local format = old and 'hwpx' or extension(from.path)
+  local copy = vim.fn.tempname() .. '.' .. format
+  local done, message, warning
+  if old then
+    done, message = run({ 'convert', from.path, copy })
+    warning = message
+  else
+    done, message = vim.uv.fs_copyfile(from.path, copy)
+  end
   if done then
     done, message = patch(copy, from.text, new)
   end
-  if done and extension(path) == extension(from.path) then
+  if done and extension(path) == format then
     done, message = vim.uv.fs_copyfile(copy, path)
   elseif done then
     done, message = run({ 'convert', copy, path, '--force' })
@@ -131,8 +145,15 @@ function M.write(buf, path)
     return fail(message)
   end
   vim.api.nvim_echo({ { ('"%s" written'):format(vim.fn.fnamemodify(path, ':~:.')) } }, false, {})
-  if message and message ~= true and message ~= '' then
-    vim.api.nvim_echo({ { message, 'WarningMsg' } }, true, {})
+  for _, text in ipairs({ warning or '', message or '' }) do
+    if text ~= '' then
+      vim.api.nvim_echo({ { text, 'WarningMsg' } }, true, {})
+    end
+  end
+  -- From an old file, go on in the new one: the next `:w` can save there.
+  if old and extension(path) == 'hwpx' and pcall(vim.api.nvim_buf_set_name, buf, path) then
+    open[buf] = { path = path, text = run({ 'text', path }) or new }
+    vim.bo[buf].modified = false
   end
 end
 

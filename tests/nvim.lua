@@ -55,6 +55,25 @@ vim.cmd('normal! G$ax')
 vim.cmd.write()
 same(reopen(file), { '# 제목', '본문 **one**', '\\*\\* 끝x' })
 
+-- An old file opens, stays as it is, and is saved as HWPX. Editing goes on in the new file.
+local old, new = dir .. '/c.hwp', dir .. '/d.hwpx'
+assert(vim.uv.fs_copyfile('tests/fixtures/plain.hwp', old))
+same(reopen(old), { '제목', '본문 one', '끝' })
+vim.cmd('normal! ggA 1')
+vim.cmd('silent! write')
+assert(vim.bo.modified)
+vim.cmd.write(new)
+assert(not vim.bo.modified)
+same(vim.fn.expand('%:t'), 'd.hwpx')
+vim.cmd('normal! GA!')
+vim.cmd.write()
+assert(not vim.bo.modified)
+same(reopen(new), { '제목 1', '본문 one', '끝!' })
+same(reopen(old), { '제목', '본문 one', '끝' })
+vim.cmd('normal! Gdd')
+vim.cmd.write(dir .. '/e.docx')
+same(reopen(dir .. '/e.docx'), { '제목', '본문 one' })
+
 -- Commands typed with the Korean layout, into a second Neovim that gets them as from a keyboard.
 -- Keys from `feedkeys` skip some of what typed keys go through.
 assert(vim.uv.fs_copyfile('tests/fixtures/plain.docx', file))

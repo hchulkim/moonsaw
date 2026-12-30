@@ -22,7 +22,7 @@
 - [x] Markdown signs for headings and bold in the view
 - [ ] Italic and lists in the view
 - [ ] Keep heading levels when converting between HWP and Word
-- [ ] Old HWP files: open, and save as HWPX
+- [x] Old HWP files: open, and save as HWPX
 - [x] Normal mode works with a Korean keyboard layout active (`ㅓ` acts as `j`)
 
 The Markdown is a view, the same for HWP and Word files: each edit is patched back into the

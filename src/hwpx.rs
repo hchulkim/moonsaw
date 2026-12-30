@@ -24,6 +24,23 @@ pub fn write(input: &[u8]) -> Result<(Vec<u8>, Report)> {
     Ok((bytes, report))
 }
 
+/// Writes an old HWP file as HWPX.
+pub fn from_hwp(input: &[u8]) -> Result<(Vec<u8>, Report)> {
+    use rhwp::serializer::content_loss::ContentLossCode;
+    let doc = rhwp::parse_document(input).map_err(|e| format!("cannot read document: {e}"))?;
+    let written = rhwp::serializer::hwpx::serialize_hwpx_with_report(&doc);
+    let (bytes, losses) = written.map_err(|e| format!("cannot write HWPX: {e}"))?.into_parts();
+    let mut report = Report::default();
+    for loss in losses.losses() {
+        report.lost(match loss.code {
+            ContentLossCode::BinaryContentEmptied => "picture or embedded file could not be read, left empty",
+            ContentLossCode::ControlOmitted => "object dropped",
+            ContentLossCode::MetadataReduced => "settings of a field simplified",
+        });
+    }
+    Ok((bytes, report))
+}
+
 /// The gap between a table and the text below it: Hancom's usual 1 mm.
 const BELOW: i16 = 283;
 

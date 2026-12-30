@@ -7,8 +7,8 @@ munseo - convert Korean HWP/HWPX and Word documents
 
 USAGE:
     munseo convert <input.hwp|input.hwpx> <output.docx|output.pdf> [--force] [--strict]
-    munseo convert <input.docx> <output.hwpx> [--force] [--strict]
-    munseo text <file.hwpx|file.docx>
+    munseo convert <input.docx|input.hwp> <output.hwpx> [--force] [--strict]
+    munseo text <file.hwpx|file.docx|file.hwp>
     munseo patch <file.hwpx|file.docx> [<old.txt>] < new.txt
 
 OPTIONS:

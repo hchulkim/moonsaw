@@ -31,7 +31,8 @@ With the `munseo` program installed, add this repository to your plugin manager,
   as `:w`. Two limits come from the input method: keys that join into a syllable, such as `dj` (`어`),
   and most capital letters do not work. This sets Neovim's `langmap`; `vim.g.munseo_korean_keys =
   false` turns it off.
-- Old `.hwp` files cannot be edited yet.
+- Old `.hwp` files open too. `:w name.hwpx` saves the document as HWPX, and editing goes on in that
+  file. The old file never changes.
 
 Without Neovim, `munseo text file.hwpx` prints the lines and `munseo patch file.hwpx < new.txt`
 puts them back.
@@ -41,7 +42,7 @@ puts them back.
 | | Read | Write |
 |---|---|---|
 | HWP | yes | planned |
-| HWPX | yes | yes, from DOCX |
+| HWPX | yes | yes, from DOCX and HWP |
 | DOCX | yes, to HWPX | yes |
 | PDF | planned, text only | yes, from HWP/HWPX |
 | TeX, Markdown, DOC | planned | planned |

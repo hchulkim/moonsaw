@@ -20,8 +20,12 @@ use std::ops::Range;
 /// Shows a line break inside a paragraph.
 const BREAK: char = '↵';
 
-/// The text of a file, one line for each paragraph.
+/// The text of a file, one line for each paragraph. That of an old HWP file is the text of the HWPX
+/// file it converts to, so that edits of it fit there.
 pub fn text(input: &[u8]) -> Result<String> {
+    if !crate::is_zip(input) {
+        return text(&crate::hwpx::from_hwp(input)?.0);
+    }
     let parts = Parts::read(input)?.1;
     Ok(parts.view()?.iter().map(|(_, b)| b.line().render() + "\n").collect())
 }
@@ -33,6 +37,9 @@ pub fn same_text(a: &str, b: &str) -> bool {
 
 /// The file `input` with its text changed to `new`.
 pub fn patch(input: &[u8], new: &str) -> Result<Vec<u8>> {
+    if !crate::is_zip(input) {
+        return Err("old .hwp files cannot be changed; convert this one to .hwpx first".into());
+    }
     let (mut zip, mut parts) = Parts::read(input)?;
     let new: Vec<Line> = new.lines().map(Line::parse).collect();
     // First the text, then the headings, then bold: each step reads what the one before wrote.

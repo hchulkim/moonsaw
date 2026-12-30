@@ -371,3 +371,17 @@ fn signs_in_the_text_are_not_formatting() {
     assert_eq!(view, "\\# 1\n\\*\\*주의\\*\\* 2*3\n");
     assert_eq!(patch(&file, &view).unwrap(), file);
 }
+
+#[test]
+fn old_files_are_edited_as_hwpx() {
+    let old = include_bytes!("fixtures/plain.hwp");
+    let view = text(old).unwrap();
+    assert_eq!(view, "제목\n본문 one\n끝\n");
+    assert!(patch(old, &view).unwrap_err().to_string().contains(".hwpx"));
+    let (new, report) = munseo::convert(old, munseo::Format::Hwpx).unwrap();
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(text(&new).unwrap(), view);
+    let changed = patch(&new, "# 제목\n본문 **one**\n끝").unwrap();
+    assert_eq!(text(&changed).unwrap(), "# 제목\n본문 **one**\n끝\n");
+    assert!(munseo::convert(&new, munseo::Format::Hwpx).is_err());
+}

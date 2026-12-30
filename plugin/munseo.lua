@@ -1,4 +1,4 @@
--- Opens .hwpx and .docx files as text. The work is in lua/munseo.lua.
+-- Opens .hwpx, .docx and .hwp files as text. The work is in lua/munseo.lua.
 if vim.g.loaded_munseo then
   return
 end
@@ -10,7 +10,7 @@ if vim.g.zipPlugin_ext == nil then
 end
 
 local group = vim.api.nvim_create_augroup('munseo', {})
-local pattern = { '*.hwpx', '*.docx' }
+local pattern = { '*.hwpx', '*.docx', '*.hwp' }
 vim.api.nvim_create_autocmd('BufReadCmd', {
   group = group,
   pattern = pattern,
