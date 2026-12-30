@@ -27,10 +27,10 @@ jobs:
       - run: ${{ matrix.install }}
       - uses: actions/checkout@v4
       - run: cargo test --locked
-  # The program must stay under 15 MB.
+  # The program must stay under 18 MB on Linux. rhwp alone is about 6 MB of code there.
   size:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked
-      - run: ls -l target/release/munseo && test "$(stat -c %s target/release/munseo)" -lt 15000000
+      - run: ls -l target/release/munseo && test "$(stat -c %s target/release/munseo)" -lt 18000000
