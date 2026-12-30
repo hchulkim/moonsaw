@@ -16,7 +16,8 @@
 ## v0.2 Neovim editing for HWPX and DOCX
 - [x] Show a document as a text buffer; `:w` writes back to the original file
 - [x] Paragraph text
-- [ ] Table cells
+- [x] Text in table cells
+- [ ] Add and delete table rows; move lines with objects
 - [x] `:w other.docx` converts
 - [ ] Markdown marks for headings, bold and tables in the view
 - [ ] Old HWP files: open, and save as HWPX

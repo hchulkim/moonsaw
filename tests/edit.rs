@@ -141,15 +141,17 @@ fn stored_line_positions_go_only_where_text_changed() {
 fn objects_stay_where_they_are() {
     let body = "<w:p><w:r><w:t>a</w:t><w:drawing/></w:r></w:p><w:tbl><w:tr/></w:tbl><w:p><w:r><w:t>z</w:t></w:r></w:p>";
     let file = docx(body);
-    assert_eq!(text(&file).unwrap(), "a⟦picture 1⟧\n⟦table 2⟧\nz\n");
+    assert_eq!(text(&file).unwrap(), "a⟦picture 1⟧\n⟦table 2⟧\n⟦end 2⟧\nz\n");
     let added = r#"<w:drawing/><w:t xml:space="preserve">b</w:t>"#;
-    check(file.clone(), "a⟦picture 1⟧b\n⟦table 2⟧\nz", "<w:drawing/>", added);
+    check(file.clone(), "a⟦picture 1⟧b\n⟦table 2⟧\n⟦end 2⟧\nz", "<w:drawing/>", added);
     for bad in [
-        "a\n⟦table 2⟧\nz",
+        "a\n⟦table 2⟧\n⟦end 2⟧\nz",
         "a⟦picture 1⟧\nz",
-        "⟦table 2⟧\na⟦picture 1⟧\nz",
-        "a⟦picture 1⟧\n⟦table 2⟧ x\nz",
-        "a⟦picture 1⟧\n⟦table 2⟧\nz⟦picture 3⟧",
+        "a⟦picture 1⟧\n⟦table 2⟧\nz",
+        "⟦table 2⟧\n⟦end 2⟧\na⟦picture 1⟧\nz",
+        "a⟦picture 1⟧\n⟦table 2⟧ x\n⟦end 2⟧\nz",
+        "a⟦picture 1⟧\n⟦table 2⟧\nx\n⟦end 2⟧\nz",
+        "a⟦picture 1⟧\n⟦table 2⟧\n⟦end 2⟧\nz⟦picture 3⟧",
     ] {
         assert!(patch(&file, bad).is_err(), "{bad}");
     }
@@ -176,4 +178,81 @@ fn wrong_input_is_refused() {
     let file = docx(RUNS);
     assert!(patch(&file, "bell \u{7}").is_err());
     assert!(patch(&file, "⟦mine⟧").is_err());
+}
+
+fn word_cell(props: &str, text: &str) -> String {
+    format!("<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+}
+
+#[test]
+fn word_cells_have_addresses() {
+    let lower = "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>";
+    let rows = [
+        word_cell(r#"<w:vMerge w:val="restart"/>"#, "a") + &word_cell(r#"<w:gridSpan w:val="2"/>"#, "b") + &word_cell("", "c"),
+        lower.to_string() + &word_cell("", "d") + "<w:tc><w:p/></w:tc>",
+    ];
+    let file = docx(&format!(
+        "<w:tbl><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl><w:p/>",
+        rows[0], rows[1]
+    ));
+    let view = "⟦table 1⟧\n⟦1:A1⟧a\n⟦1:B1⟧b\n⟦1:D1⟧c\n⟦1:B2⟧d\n⟦1:C2⟧\n⟦end 1⟧\n\n";
+    assert_eq!(text(&file).unwrap(), view);
+    let new = r#"<w:p><w:r><w:t xml:space="preserve">새 글</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    check(
+        file.clone(),
+        &view.replace("C2⟧", "C2⟧새 글"),
+        "<w:p/></w:tc></w:tr></w:tbl>",
+        new,
+    );
+    // A new line stays in the cell, and one after the end stays outside.
+    let in_cell = r#"d</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">e</w:t></w:r></w:p></w:tc>"#;
+    check(
+        file.clone(),
+        &view.replace("⟧d\n", "⟧d\ne\n"),
+        "d</w:t></w:r></w:p></w:tc>",
+        in_cell,
+    );
+    let below = r#"</w:tbl><w:p><w:r><w:t xml:space="preserve">e</w:t></w:r></w:p>"#;
+    check(file.clone(), &view.replace("⟦end 1⟧\n", "⟦end 1⟧\ne\n"), "</w:tbl>", below);
+    // Cells cannot be deleted or swapped.
+    assert!(patch(&file, &view.replace("⟦1:B1⟧b\n", "")).is_err());
+    assert!(patch(&file, &view.replace("⟦1:B1⟧b\n⟦1:D1⟧c", "⟦1:D1⟧c\n⟦1:B1⟧b")).is_err());
+}
+
+#[test]
+fn hancom_cells_and_nested_tables_can_be_edited() {
+    let p = |inner: &str| format!(r#"<hp:p><hp:run charPrIDRef="0">{inner}</hp:run><hp:linesegarray/></hp:p>"#);
+    let cell = |column: u32, inner: &str| {
+        format!(r#"<hp:tc><hp:subList>{inner}</hp:subList><hp:cellAddr colAddr="{column}" rowAddr="0"/></hp:tc>"#)
+    };
+    let inner = p(&format!(
+        "<hp:tbl><hp:tr>{}</hp:tr></hp:tbl>",
+        cell(0, &p("<hp:t>deep</hp:t>"))
+    ));
+    let cells = cell(0, &p("<hp:t>x</hp:t>")) + &cell(27, &inner);
+    let table = format!("<hp:t>앞</hp:t><hp:tbl><hp:tr>{cells}</hp:tr></hp:tbl>");
+    let file = hwpx(&(p(&table) + &p("<hp:t>뒤</hp:t>")));
+    let view = "앞⟦table 1⟧\n⟦1:A1⟧x\n⟦1:AB1⟧⟦table 2⟧\n⟦2:A1⟧deep\n⟦end 2⟧\n⟦end 1⟧\n뒤\n";
+    assert_eq!(text(&file).unwrap(), view);
+    let after = patch(&file, &view.replace("deep", "deeper")).unwrap();
+    let (before, after) = (part(&file, HWPX), part(&after, HWPX));
+    // The stored lines go for the cell, the cell around it and the paragraph of the outer table.
+    assert_eq!(before.matches("linesegarray").count(), 5);
+    assert_eq!(after.matches("linesegarray").count(), 2);
+    assert_eq!(
+        after.replace("<hp:linesegarray/>", ""),
+        before.replace("<hp:linesegarray/>", "").replace("deep", "deeper")
+    );
+}
+
+#[test]
+fn many_scattered_changes_find_their_lines() {
+    let p = |i: usize| format!("<w:p><w:r><w:t>line {i}</w:t></w:r></w:p>");
+    let file = docx(&(0..5000).map(p).collect::<String>());
+    let mut lines: Vec<String> = (0..5000).map(|i| format!("line {i}")).collect();
+    lines[4990].push('!');
+    lines.insert(2500, "new".into());
+    lines.remove(3);
+    let new = lines.join("\n") + "\n";
+    assert_eq!(text(&patch(&file, &new).unwrap()).unwrap(), new);
 }
