@@ -68,6 +68,25 @@ keys('0f줄')
 same(vim.fn.charcol('.'), 3)
 keys('ㅌ')
 same(lines(), { '제목', '본문 one', 'ㅓ ', '끝' })
+-- PROBE
+local seen = { vim.fn.execute('version'):match('NVIM %S+'), vim.fn.execute('cabbrev') }
+local function try(name, typed)
+  vim.g.hit = 'no'
+  local ok, err = pcall(keys, typed)
+  table.insert(seen, name .. ' hit=' .. vim.g.hit .. ' last=' .. vim.fn.histget(':', -1) .. ' ' .. tostring(ok and '' or err))
+end
+vim.cmd('cnoreabbrev zz let g:hit="ascii"')
+vim.cmd('cnoreabbrev ㅋ let g:hit="global"')
+vim.cmd('cnoreabbrev <buffer> ㅊ let g:hit="buffer"')
+vim.cmd('cnoreabbrev <buffer> <expr> ㅍ getcmdline() ==# "ㅍ" ? "let g:hit=1" : "let g:hit=2"')
+vim.keymap.set('ca', 'ㅠ', function()
+  return 'let g:hit="lua [' .. vim.fn.getcmdline() .. '] [' .. vim.fn.getcmdtype() .. ']"'
+end, { buffer = 0, expr = true })
+for _, k in ipairs({ 'zz', 'ㅋ', 'ㅊ', 'ㅍ', 'ㅠ' }) do
+  try(k, ':' .. k .. '<CR>')
+  try(k .. ' space', ':' .. k .. ' <CR>')
+end
+error(vim.inspect(seen))
 keys('ㅇㅇ:ㅈ<CR>')
 assert(not vim.bo.modified)
 same(reopen(file), { '제목', '본문 one', '끝' })
